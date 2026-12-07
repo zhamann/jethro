@@ -1,0 +1,9 @@
+#!/bin/sh
+# A stand-in for a real publisher: copies the approved brief into archive/ and records the result.
+set -e
+brief="$JETHRO_RUN/brief.md"
+jethro approved --run "$JETHRO_RUN" --file "$brief"
+mkdir -p "$JETHRO_FOLDER/archive"
+name="$(basename "$JETHRO_RUN").md"
+cp "$brief" "$JETHRO_FOLDER/archive/$name"
+jethro record "$JETHRO_JOB" ok "Published this week's brief" --output "$JETHRO_FOLDER/archive/$name"

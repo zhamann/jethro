@@ -1,0 +1,11 @@
+rules = ["RULES.md"]
+
+[commands.feeds]
+run = "bin/feeds"
+summary = "Print the newest posts from the feeds in feeds.toml as JSON. `feeds digest` writes them to the run folder and prints what to read first."
+effect = "read"
+
+[commands.publish]
+run = "bin/publish"
+summary = "Publish the run's approved brief.md to the newsletter archive and record the job's result."
+effect = "change"

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Fails if a tracked file is a database or run folder, or names a real user's home folder.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+status=0
+for path in $(git ls-files --cached); do
+  case "$path" in
+    *.db|*.db-wal|*.db-shm|runs/*|*/runs/*)
+      echo "check-private: $path is a data folder's database or run, which never belongs in this repository" >&2
+      status=1
+      continue
+      ;;
+  esac
+  if [ -f "$path" ] && head -c 16 "$path" | grep -q "SQLite format 3"; then
+    echo "check-private: $path is a SQLite database" >&2
+    status=1
+  fi
+done
+found=$(git grep -lE '/(Users|home)/[a-z][a-z0-9_.-]*/' -- . ':!tools/check-private' || true)
+for path in $found; do
+  echo "check-private: $path names a real home folder; use ~ or a made-up path" >&2
+  status=1
+done
+exit $status
