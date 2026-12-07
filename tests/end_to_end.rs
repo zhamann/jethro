@@ -86,6 +86,34 @@ impl World {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    fn secret(&self, name: &str, value: &str) {
+        let mut set = Command::new(env!("CARGO_BIN_EXE_jethro"))
+            .arg("--data")
+            .arg(self.root.join("data"))
+            .args(["secret", "set", name])
+            .env_clear()
+            .env("HOME", self.root.join("home"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut set.stdin.take().unwrap(), value.as_bytes()).unwrap();
+        assert!(set.wait().unwrap().success());
+    }
+
+    fn declare(&self, name: &str, effect: &str, script: &str) {
+        let jobs = self.root.join("jobs");
+        let path = jobs.join("bin").join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let toml = jobs.join("jethro.toml");
+        let text = std::fs::read_to_string(&toml).unwrap()
+            + &format!(
+                "\n[commands.{name}]\nrun = \"bin/{name}\"\nsummary = \"Use the token.\"\neffect = \"{effect}\"\nsecrets = {{ TOKEN = \"feed-token\" }}\n"
+            );
+        std::fs::write(&toml, text).unwrap();
+    }
+
     fn read(&self, path: &str) -> String {
         std::fs::read_to_string(path).unwrap_or_else(|_| panic!("{path} is missing"))
     }
@@ -167,17 +195,11 @@ fn a_script_job_that_needs_no_evidence_is_ok_when_it_succeeds() {
 fn a_script_that_is_a_declared_command_gets_its_secrets() {
     let world = World::new();
     let jobs = world.root.join("jobs");
-    let script = jobs.join("bin/token");
-    std::fs::write(
-        &script,
+    world.declare(
+        "token",
+        "read",
         "#!/bin/sh\nprintf '%s' \"$TOKEN\" > \"$JETHRO_RUN/token.txt\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let toml = jobs.join("jethro.toml");
-    let text = std::fs::read_to_string(&toml).unwrap()
-        + "\n[commands.token]\nrun = \"bin/token\"\nsummary = \"Write the token.\"\neffect = \"read\"\nsecrets = { TOKEN = \"feed-token\" }\n";
-    std::fs::write(&toml, text).unwrap();
+    );
     std::fs::create_dir_all(jobs.join("upkeep/token")).unwrap();
     std::fs::write(
         jobs.join("upkeep/token/AUTOMATION.md"),
@@ -190,22 +212,45 @@ fn a_script_that_is_a_declared_command_gets_its_secrets() {
         missing["summary"].as_str().unwrap().contains("feed-token"),
         "{missing}"
     );
-    let mut set = Command::new(env!("CARGO_BIN_EXE_jethro"))
-        .arg("--data")
-        .arg(world.root.join("data"))
-        .args(["secret", "set", "feed-token"])
-        .env_clear()
-        .env("HOME", world.root.join("home"))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(&mut set.stdin.take().unwrap(), b"s3cret").unwrap();
-    assert!(set.wait().unwrap().success());
+    world.secret("feed-token", "s3cret");
     let run = world.ok(&["run", "token", "--wait"]);
     assert_eq!(run["status"], "ok", "{run}");
     let folder = run["folder"].as_str().unwrap();
     assert_eq!(world.read(&format!("{folder}/token.txt")), "s3cret");
+}
+
+#[test]
+fn a_person_calls_a_declared_command_with_its_secrets() {
+    let world = World::new();
+    world.declare(
+        "mailbox",
+        "change",
+        "#!/bin/sh\nprintf '%s %s in %s' \"$TOKEN\" \"$*\" \"$(pwd)\"\n",
+    );
+    world.declare("send", "contact", "#!/bin/sh\necho sent\n");
+    world.secret("feed-token", "s3cret");
+    let called = world.ok(&["call", "mailbox", "draft", "3", "--body-file", "body.md"]);
+    let jobs = world.root.join("jobs");
+    assert_eq!(called["exit_code"], 0, "{called}");
+    assert_eq!(
+        called["stdout"],
+        format!("s3cret draft 3 --body-file body.md in {}", jobs.display())
+    );
+    let chosen = world.ok(&["call", "--folder", &jobs.display().to_string(), "mailbox"]);
+    assert_eq!(chosen["exit_code"], 0, "{chosen}");
+    for (args, refusal) in [
+        (&["call", "send", "now"][..], "only from an ask"),
+        (&["call", "nothing"][..], "declares a command nothing"),
+        (
+            &["call", "--folder", "/", "mailbox"][..],
+            "isn't a registered jobs folder",
+        ),
+    ] {
+        let output = world.jethro(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(refusal), "{stderr}");
+    }
 }
 
 #[test]

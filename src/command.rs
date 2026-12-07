@@ -14,6 +14,7 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     Words,
     Repeated,
+    Rest,
     Switch,
 }
 
@@ -115,7 +116,7 @@ impl Command {
                 Kind::Words => matches
                     .get_many::<String>(&field.name)
                     .map(|words| Given::Text(words.cloned().collect::<Vec<_>>().join(" "))),
-                Kind::Repeated => matches
+                Kind::Repeated | Kind::Rest => matches
                     .get_many::<String>(&field.name)
                     .map(|items| Given::List(items.cloned().collect())),
                 Kind::Integer => matches
@@ -189,6 +190,10 @@ fn arg(field: &Field) -> Arg {
         Kind::Switch => arg.action(ArgAction::SetTrue),
         Kind::Words => arg.num_args(1..),
         Kind::Repeated => arg.action(ArgAction::Append),
+        Kind::Rest => arg
+            .num_args(0..)
+            .trailing_var_arg(true)
+            .allow_hyphen_values(true),
         Kind::Integer => arg.value_parser(clap::value_parser!(i64)),
         Kind::Choice(choices) => arg.value_parser(PossibleValuesParser::new(choices)),
         Kind::Text => arg,
@@ -226,7 +231,7 @@ fn type_name(kind: Kind) -> &'static str {
         Kind::Text | Kind::Words => "string",
         Kind::Integer => "integer",
         Kind::Choice(_) => "choice",
-        Kind::Repeated => "list of strings",
+        Kind::Repeated | Kind::Rest => "list of strings",
         Kind::Switch => "boolean",
     }
 }
