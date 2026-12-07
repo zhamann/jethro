@@ -16,7 +16,7 @@ use crate::job::Job;
 use crate::process::{self, Output, Spec};
 use crate::runner::std_duration;
 use crate::runs::{self, Run, Status};
-use crate::{asks, env, state, time};
+use crate::{asks, env, state, time, tools};
 
 /// A result counts for a slot from this long before it.
 const EARLY: Duration = Duration::minutes(10);
@@ -272,11 +272,16 @@ fn checks(context: &Context, config: &Config, conn: &Connection) -> Result<Vec<V
                 .unwrap_or(check)
                 .display()
                 .to_string();
+            let mut env = env::base(context, config);
+            if let Err(error) = tools::secrets_for(context, &folder, check, &mut env) {
+                results.push(json!({ "check": name, "ok": false, "text": error.message() }));
+                continue;
+            }
             let spec = Spec {
                 program: check.clone(),
                 args: Vec::new(),
                 cwd: folder.path.clone(),
-                env: env::base(context, config),
+                env,
                 stdin: None,
             };
             match process::run(&spec, Output::Capture, std_duration(config.command_limit)) {

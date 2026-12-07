@@ -164,6 +164,51 @@ fn a_script_job_that_needs_no_evidence_is_ok_when_it_succeeds() {
 }
 
 #[test]
+fn a_script_that_is_a_declared_command_gets_its_secrets() {
+    let world = World::new();
+    let jobs = world.root.join("jobs");
+    let script = jobs.join("bin/token");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s' \"$TOKEN\" > \"$JETHRO_RUN/token.txt\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let toml = jobs.join("jethro.toml");
+    let text = std::fs::read_to_string(&toml).unwrap()
+        + "\n[commands.token]\nrun = \"bin/token\"\nsummary = \"Write the token.\"\neffect = \"read\"\nsecrets = { TOKEN = \"feed-token\" }\n";
+    std::fs::write(&toml, text).unwrap();
+    std::fs::create_dir_all(jobs.join("upkeep/token")).unwrap();
+    std::fs::write(
+        jobs.join("upkeep/token/AUTOMATION.md"),
+        "---\nid: token\napp: script\nrun: bin/token\nschedule: daily 03:00\nlate_after: 1h\ndone_when: it ran\nevidence: none\napproval: none\n---\n# Token\n",
+    )
+    .unwrap();
+    let missing = world.ok(&["run", "token", "--wait"]);
+    assert_eq!(missing["status"], "failed", "{missing}");
+    assert!(
+        missing["summary"].as_str().unwrap().contains("feed-token"),
+        "{missing}"
+    );
+    let mut set = Command::new(env!("CARGO_BIN_EXE_jethro"))
+        .arg("--data")
+        .arg(world.root.join("data"))
+        .args(["secret", "set", "feed-token"])
+        .env_clear()
+        .env("HOME", world.root.join("home"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut set.stdin.take().unwrap(), b"s3cret").unwrap();
+    assert!(set.wait().unwrap().success());
+    let run = world.ok(&["run", "token", "--wait"]);
+    assert_eq!(run["status"], "ok", "{run}");
+    let folder = run["folder"].as_str().unwrap();
+    assert_eq!(world.read(&format!("{folder}/token.txt")), "s3cret");
+}
+
+#[test]
 fn the_report_and_check_work_from_the_database_alone() {
     let world = World::new();
     world.ok(&["live", "weekly-brief"]);

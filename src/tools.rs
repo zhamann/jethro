@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::config::Config;
@@ -50,9 +53,7 @@ pub fn invoke(context: &Context, config: &Config, call: &Call) -> Result<Value> 
             live: call.live,
         },
     );
-    for (variable, name) in &call.tool.secrets {
-        env.insert(variable.clone(), secrets::read(context, name)?);
-    }
+    add_secrets(context, &call.tool.secrets, &mut env)?;
     let done = process::run(
         &Spec {
             program: call.tool.run.clone(),
@@ -71,6 +72,31 @@ pub fn invoke(context: &Context, config: &Config, call: &Call) -> Result<Value> 
         "stdout": done.stdout,
         "stderr": done.stderr,
     }))
+}
+
+/// Gives a process the secrets of every declared command whose `run` is the same file, so a
+/// `prepare`, script, delivery or check that is a declared command gets what that command gets.
+pub fn secrets_for(
+    context: &Context,
+    folder: &Folder,
+    program: &Path,
+    env: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    for tool in folder.commands.values().filter(|tool| tool.run == program) {
+        add_secrets(context, &tool.secrets, env)?;
+    }
+    Ok(())
+}
+
+fn add_secrets(
+    context: &Context,
+    wanted: &BTreeMap<String, String>,
+    env: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    for (variable, name) in wanted {
+        env.insert(variable.clone(), secrets::read(context, name)?);
+    }
+    Ok(())
 }
 
 pub fn listing(tools: &[&Tool]) -> String {

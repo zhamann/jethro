@@ -245,7 +245,7 @@ A command lists the secrets it needs in `secrets`, mapping the environment varia
 
 Secrets are files, not Keychain or Secret Service entries, because the sandbox has to keep them from the agent, and it can hide a folder but not a store. Claude Code's sandbox on macOS always lets the shell reach the Keychain, so a key kept there would be readable by every agent.
 
-Agents, prepare commands, delivery commands and checks get no secrets unless they're declared commands themselves.
+Agents get no secrets. A `prepare`, a script job's `run`, a `deliver` or a check gets the secrets of the declared command whose `run` is the same file, and none otherwise, so a brief that fetches from an API declares that API's command.
 
 ### The two apps
 
