@@ -18,7 +18,7 @@ Jethro keeps three kinds of thing apart, because each has a different owner and 
 - **What happened** lives in one SQLite database: runs, results, asks, reviews, which jobs are switched on, and which scheduled times have run.
 - **What agents produce** lives in run folders, one per run, beside the database: drafts, data, reports.
 
-The database, run folders, logs and settings sit in Jethro's data folder: `--data DIR`, then `JETHRO_DATA`, then the platform's data folder (`~/Library/Application Support/jethro` on macOS, `~/.local/share/jethro` on Linux). Like every setting, it's read only in `main` and passed down.
+The database, run folders, logs, settings and secrets sit in Jethro's data folder: `--data DIR`, then `JETHRO_DATA`, then the platform's data folder (`~/Library/Application Support/jethro` on macOS, `~/.local/share/jethro` on Linux). Like every setting, it's read only in `main` and passed down. The data folder and every jobs folder must sit outside temporary folders, because both apps' sandboxes let the agent's shell write to those.
 
 There's one Jethro per user, not one per project. You register jobs folders with `jethro add PATH`, and every job in every registered folder shares one schedule, one queue and one report. That matters because every job draws on the same Claude and Codex plans. Two copies of Jethro would each spend the same usage allowance without knowing about the other.
 
@@ -33,7 +33,7 @@ news/weekly-brief/
   review.md              what its reviewer checks
 ```
 
-Every `AUTOMATION.md` under a registered folder is a job, except under `templates/` or a folder Git ignores. Job ids are unique across all registered folders.
+Every `AUTOMATION.md` under a registered folder is a job, except under a hidden folder, `templates/`, `node_modules/` or `target/`. Job ids are unique across all registered folders.
 
 ## Settings
 
@@ -202,7 +202,7 @@ Changing a job's `schedule` or switching it on starts it fresh. No slot from bef
 4. It starts the agent (or the `run` command), with up to `[limits] run`, and stores the full message the agent was given, so a change in results can be traced to a change in instructions.
 5. When the agent ends or the limit passes, it ends the whole process group, so nothing the agent started keeps running.
 6. It stores the token usage the app reported.
-7. If nothing recorded a result, it records one: `waiting` if the app hit a usage limit (with the reset time when the app gave one), `failed` with "signed out" and the sign-in command if the app lost its login, `failed` with the time limit or exit code otherwise, and `failed: finished without recording a result` if the agent exited cleanly but said nothing.
+7. If nothing recorded a result, it records one: `waiting` if the app hit a usage limit (with the reset time when the app gave one), `failed` with "signed out" and the sign-in command if the app lost its login, `failed` with the time limit or exit code otherwise, and `failed: finished without recording a result` if the agent exited cleanly but said nothing. A `script` job with `evidence: none` is the exception: its exit code is its result, so a clean exit records `ok`.
 
 Run folders and logs older than `keep_runs` are deleted; the database keeps every run's record.
 
@@ -241,7 +241,9 @@ A command's `effect` says what it may do:
 
 ### Secrets
 
-A command lists the secrets it needs in `secrets`, mapping the environment variable it reads to the secret's name. Jethro reads them from the system's store when it runs that command and passes them in that command's environment only: the Keychain (service `jethro`) on macOS, and the Secret Service on Linux. `jethro secret set NAME` stores one at a hidden prompt, `jethro secret list` shows names only, and `jethro secret delete NAME` removes one. Nothing prints a secret's value.
+A command lists the secrets it needs in `secrets`, mapping the environment variable it reads to the secret's name. Jethro keeps each secret as a file only you can read, in `secrets/` in the data folder, and passes it in that command's environment only. `jethro secret set NAME` stores one at a hidden prompt, `jethro secret list` shows names only, and `jethro secret delete NAME` removes one. Nothing prints a secret's value.
+
+Secrets are files, not Keychain or Secret Service entries, because the sandbox has to keep them from the agent, and it can hide a folder but not a store. Claude Code's sandbox on macOS always lets the shell reach the Keychain, so a key kept there would be readable by every agent.
 
 Agents, prepare commands, delivery commands and checks get no secrets unless they're declared commands themselves.
 
@@ -251,18 +253,18 @@ Both apps run headless, with no permission prompts, no user or project settings,
 
 | | Claude Code | Codex |
 |---|---|---|
-| Starts as | `claude -p --permission-mode dontAsk --setting-sources "" --settings JSON --strict-mcp-config --mcp-config JSON --tools Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch` | `codex exec --sandbox workspace-write --cd RUN -c approval_policy="never"`, with Jethro's MCP server in `-c mcp_servers.jethro…` and web search on |
-| Writes | the working folder | the working folder |
-| Shell network | none | none (`sandbox_workspace_write.network_access = false`) |
-| Reads | the jobs folder, skills and the working folder; the rest of the data folder and `~/.ssh` denied | everything the user can read |
+| Starts as | `claude -p --output-format stream-json --permission-mode dontAsk --setting-sources "" --settings JSON --strict-mcp-config --mcp-config JSON --tools Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch`, with the sandbox on and `failIfUnavailable` | `codex exec --ignore-user-config --ignore-rules --ephemeral --json -C RUN -`, with a `jethro` permission profile, `approval_policy="never"`, live web search and Jethro's MCP server, all in `-c` |
+| Writes | the working folder | the working folder and temporary folders |
+| Shell network | none | none |
+| Reads | the jobs folder, skills, `path`, `read`, the app's own folders and the working folder; the home and data folders denied | the same, from a minimal system set up: its profile is a list of what it may read |
 | Sandbox | Seatbelt on macOS, bubblewrap on Linux | Seatbelt on macOS, Landlock on Linux |
-| Reviewer | `--json-schema`, web tools only, no session saved | `--output-schema`, read-only sandbox, web search |
+| Reviewer | `--json-schema`, web tools only, no session saved | `--output-schema`, web search, and a read-only shell that sees only the system and its own folders, because Codex can't turn its shell off |
 
-The difference in reads matters. A Codex job can read another job's private workdir and other runs' folders, so keep anything private to one job away from Codex jobs. `jethro check` warns when you have both a workdir and a Codex job.
+The prompt goes to both on stdin. Each app's own install folders are readable, following links to the release they point to, but never the home folder itself.
 
 ### Checking the sandbox
 
-Every job's rules should tell the agent to run `jethro sandbox-check` from its shell first and stop if it fails. The check tries to write to the database and to read a canary secret that `jethro install` stores. If either works, the agent isn't sandboxed: the check says so and exits 1, and the report names the run.
+Every job's rules should tell the agent to run `jethro sandbox-check` from its shell first and stop if it fails. The check tries to write to the data folder and to read a canary secret that `jethro install` stores. If either works, the agent isn't sandboxed: the check says so and exits 1, and the report names the run.
 
 ## Results
 
@@ -291,7 +293,7 @@ An ask can carry an **action**: one of the job's `contact` commands with exact a
 
 ## Review
 
-A job with `review` can ask for an independent review of a draft in its working folder, through the `review` tool or `jethro review`. The reviewer is a fresh agent on the reviewer app with web tools and nothing else: no shell, no files, no accounts, no MCP. It sees the job's brief, the draft, any context files the caller names, and what earlier reviews of the same draft found. It answers in a fixed shape:
+A job with `review` can ask for an independent review of a draft in its working folder, through the `review` tool or `jethro review`. The reviewer is a fresh agent on the reviewer app with web tools and nothing else: no files beyond what it's shown, no accounts, no MCP. It sees the job's brief, the draft, any context files the caller names, and what earlier reviews of the same draft found. Jethro tells it what each field means, whatever the brief says, and it answers in a fixed shape:
 
 ```json
 {"approved": false, "research_complete": true,
@@ -338,7 +340,7 @@ Subscription plans meter use in windows that start with the first request. `jeth
 |---|---|
 | `init PATH` | Make a jobs folder with `jethro.toml`, `RULES.md` and a job template, and register it. |
 | `add PATH`, `remove PATH`, `folders` | Register a jobs folder, unregister one, list them. |
-| `new AREA/JOB` | Make a job from the template in the current jobs folder. It starts off. |
+| `new PATH` | Make a job from the template at PATH, inside a registered jobs folder. Its id is the last part of the path. It starts off. |
 | `list` | Every job with its folder, state, app, schedule and next run. Checks every header. |
 | `live ID`, `off ID` | Switch a job on or off. |
 | `run ID` | Start one now, in the background. |
@@ -354,7 +356,7 @@ Subscription plans meter use in windows that start with the first request. `jeth
 | `ping APP` | Start a usage window. |
 | `secret set NAME`, `secret list`, `secret delete NAME` | Manage the secrets commands use. |
 | `install`, `uninstall` | Set up or remove the tick, and the sandbox canary. |
-| `check` | Whether the apps are installed and signed in, the tick is running, the sandbox works on this system (bubblewrap on Linux), the secret store answers, and every skill, command and secret a job names exists. |
+| `check` | Whether the apps a job uses are installed and signed in, the tick is installed and running, the sandbox works on this system (bubblewrap on Linux), the canary is in place, the data and jobs folders are outside temporary folders, and every skill and secret a job names exists. |
 | `sandbox-check` | Run from an agent's shell: exits 1 if the shell isn't sandboxed. |
 | `serve --run RUN` | Jethro's MCP server. Started by the app, never by hand. |
 | `search QUERY`, `schema COMMAND` | Find a command and read its fields. |
@@ -390,6 +392,4 @@ Only Jethro writes the database. Commands and scripts change it through `jethro`
 
 ## Open questions
 
-- **Codex flags.** The Codex column comes from its documentation and hasn't been tried. Before it's built, check headless `exec` with `--output-schema`, web search inside a `workspace-write` sandbox, MCP servers passed with `-c`, keeping the user's config out the way `--setting-sources ""` does for Claude, and how Codex reports usage limits and sign-in loss.
-- **Reads.** Whether Claude's sandbox can deny the shell reads as well as its file tools, and whether Codex can deny reads at all.
-- **Secret stores.** Whether each app's sandboxed shell can reach the Keychain or the Secret Service. The canary in `sandbox-check` proves it on every run either way. Also, how the Secret Service behaves on a headless Linux server with no desktop session.
+- **Linux.** The Linux pieces (the systemd timer, bubblewrap and Landlock, the data folder's place) follow each tool's documentation and are covered by tests, but neither app has run a job under Jethro on Linux yet.

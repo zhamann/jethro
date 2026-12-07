@@ -31,7 +31,7 @@ The repository will be public. A real user's jobs, database, runs, logs, setting
 ## Tests
 
 - Use the real implementation: a real data folder in a temporary directory and a copy of `sample/`, driven through the binary's own commands. Never read or write environment variables in a test.
-- Never start a real Claude Code or Codex, or touch a real secret store, in a test. Tests put a fake app on the run's `PATH` that records how it was started and acts out a run (recording a result, calling a tool, hitting a usage limit, hanging), and use an in-memory secret store.
+- Never start a real Claude Code or Codex, or touch a real secret store, in a test. Tests put a fake app on the run's `PATH` that records how it was started and acts out a run (recording a result, calling a tool, hitting a usage limit, hanging), and keep secrets in the test's temporary data folder.
 - Put unit tests beside their subject (`#[cfg(test)]` in the module). `tests/` holds the tests that run the built binary.
 
 ## Command design
