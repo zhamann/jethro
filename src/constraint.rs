@@ -15,10 +15,6 @@ pub fn sentence(error: &rusqlite::Error) -> String {
     }
 }
 
-pub fn is_unique(error: &rusqlite::Error) -> bool {
-    error.to_string().contains("UNIQUE constraint failed")
-}
-
 fn from_message(message: &str) -> String {
     if let Some(name) = message.strip_prefix("CHECK constraint failed: ") {
         return finish(name);
@@ -48,6 +44,6 @@ mod tests {
         assert_eq!(sentence(&error), "X is positive.");
         conn.execute("INSERT INTO t VALUES (1)", []).unwrap();
         let error = conn.execute("INSERT INTO t VALUES (1)", []).unwrap_err();
-        assert!(is_unique(&error));
+        assert_eq!(sentence(&error), "That t.x is already taken.");
     }
 }

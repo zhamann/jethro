@@ -140,6 +140,7 @@ impl Config {
 
 #[cfg(target_os = "macos")]
 const DEFAULT_PATH: &[&str] = &[
+    "~/.local/bin",
     "/opt/homebrew/bin",
     "/usr/local/bin",
     "/usr/bin",
@@ -148,7 +149,14 @@ const DEFAULT_PATH: &[&str] = &[
     "/sbin",
 ];
 #[cfg(not(target_os = "macos"))]
-const DEFAULT_PATH: &[&str] = &["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+const DEFAULT_PATH: &[&str] = &[
+    "~/.local/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+];
 
 #[cfg(target_os = "macos")]
 const DEFAULT_READ: &[&str] = &[

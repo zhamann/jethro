@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -18,6 +19,7 @@ pub struct Context {
     pub cwd: PathBuf,
     pub exe: PathBuf,
     pub search_path: Vec<PathBuf>,
+    pub environment: BTreeMap<String, String>,
     pub read_secret: ReadSecret,
 }
 
@@ -96,6 +98,10 @@ pub mod testing {
             cwd: data.to_path_buf(),
             exe: PathBuf::from("/usr/local/bin/jethro"),
             search_path: Vec::new(),
+            environment: BTreeMap::from([
+                ("USER".to_string(), "sam".to_string()),
+                ("LANG".to_string(), "en_US.UTF-8".to_string()),
+            ]),
             read_secret: Box::new(|| Ok("typed-secret".to_string())),
         }
     }

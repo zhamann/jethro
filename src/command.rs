@@ -13,7 +13,6 @@ pub enum Kind {
     Integer,
     Choice(&'static [&'static str]),
     Words,
-    Rest,
     Repeated,
     Switch,
 }
@@ -49,13 +48,6 @@ impl Field {
     pub fn required(self) -> Self {
         Self {
             required: true,
-            ..self
-        }
-    }
-
-    pub fn optional(self) -> Self {
-        Self {
-            required: false,
             ..self
         }
     }
@@ -123,7 +115,7 @@ impl Command {
                 Kind::Words => matches
                     .get_many::<String>(&field.name)
                     .map(|words| Given::Text(words.cloned().collect::<Vec<_>>().join(" "))),
-                Kind::Rest | Kind::Repeated => matches
+                Kind::Repeated => matches
                     .get_many::<String>(&field.name)
                     .map(|items| Given::List(items.cloned().collect())),
                 Kind::Integer => matches
@@ -196,10 +188,6 @@ fn arg(field: &Field) -> Arg {
     match field.kind {
         Kind::Switch => arg.action(ArgAction::SetTrue),
         Kind::Words => arg.num_args(1..),
-        Kind::Rest => arg
-            .num_args(0..)
-            .trailing_var_arg(true)
-            .allow_hyphen_values(true),
         Kind::Repeated => arg.action(ArgAction::Append),
         Kind::Integer => arg.value_parser(clap::value_parser!(i64)),
         Kind::Choice(choices) => arg.value_parser(PossibleValuesParser::new(choices)),
@@ -238,7 +226,7 @@ fn type_name(kind: Kind) -> &'static str {
         Kind::Text | Kind::Words => "string",
         Kind::Integer => "integer",
         Kind::Choice(_) => "choice",
-        Kind::Rest | Kind::Repeated => "list of strings",
+        Kind::Repeated => "list of strings",
         Kind::Switch => "boolean",
     }
 }

@@ -14,16 +14,6 @@ pub enum Effect {
     Contact,
 }
 
-impl Effect {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Change => "change",
-            Self::Contact => "contact",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Tool {
     pub name: String,

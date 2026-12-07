@@ -270,6 +270,9 @@ impl Job {
             "id": self.id,
             "app": self.kind.name(),
             "schedule": self.schedule_text,
+            "done_when": self.done_when,
+            "approval": self.approval,
+            "folder": self.folder.display().to_string(),
             "file": self.file.display().to_string(),
         })
     }

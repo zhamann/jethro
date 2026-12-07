@@ -37,7 +37,13 @@ pub struct Outcome {
 impl Outcome {
     fn printed(value: &Value, layout: Layout) -> Self {
         Self {
-            stdout: format!("{}\n", layout.write(value)),
+            stdout: if value.is_null() {
+                String::new()
+            } else if let Value::String(text) = value {
+                format!("{}\n", text.trim_end())
+            } else {
+                format!("{}\n", layout.write(value))
+            },
             stderr: String::new(),
             code: 0,
         }

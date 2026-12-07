@@ -45,6 +45,7 @@ fn context(data: Option<PathBuf>) -> Result<jethro::Context, jethro::Error> {
         search_path: std::env::var_os("PATH")
             .map(|path| std::env::split_paths(&path).collect())
             .unwrap_or_default(),
+        environment: std::env::vars().collect(),
         read_secret: Box::new(read_secret),
     })
 }
