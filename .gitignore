@@ -1,0 +1,18 @@
+# Rust build output
+target/
+
+# environment variables
+.env*
+
+# macOS-specific files
+.DS_Store
+
+# editor settings
+.idea/
+.vscode/
+
+# a real data folder, in case --data points inside the repo
+*.db
+*.db-wal
+*.db-shm
+runs/
