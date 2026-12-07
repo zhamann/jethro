@@ -150,11 +150,11 @@ fn wait(child: &mut Child, limit: Duration) -> (Option<i32>, bool) {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                stop_group(child.id());
+                stop_group(child);
                 return (status.code(), false);
             }
             Ok(None) if started.elapsed() >= limit => {
-                stop_group(child.id());
+                stop_group(child);
                 let status = child.wait().ok();
                 return (status.and_then(|status| status.code()), true);
             }
@@ -164,8 +164,11 @@ fn wait(child: &mut Child, limit: Duration) -> (Option<i32>, bool) {
     }
 }
 
-fn stop_group(pid: u32) {
-    let Ok(group) = libc::pid_t::try_from(pid) else {
+/// Ends every process in the group the child leads: TERM, then KILL after a grace period.
+/// It reaps the child while it waits, because on Linux an unreaped leader still counts as
+/// a member of its group.
+fn stop_group(child: &mut Child) {
+    let Ok(group) = libc::pid_t::try_from(child.id()) else {
         return;
     };
     for signal in [libc::SIGTERM, libc::SIGKILL] {
@@ -175,6 +178,7 @@ fn stop_group(pid: u32) {
         }
         let deadline = Instant::now() + GRACE;
         while Instant::now() < deadline {
+            let _ = child.try_wait();
             if unsafe { libc::killpg(group, 0) } != 0 {
                 return;
             }
