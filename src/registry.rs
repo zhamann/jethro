@@ -1,5 +1,7 @@
 use crate::command::Command;
-use crate::{asks, folders, jobs, mcp, report, review, running, schema, search, secrets, system};
+use crate::{
+    asks, folders, jobs, mcp, report, review, running, schema, search, secrets, system, tools,
+};
 
 pub fn commands() -> Vec<Command> {
     let mut all = vec![search::command(), schema::command()];
@@ -9,6 +11,7 @@ pub fn commands() -> Vec<Command> {
     all.extend(asks::commands());
     all.extend(review::commands());
     all.extend(secrets::commands());
+    all.push(tools::command());
     all.push(report::command());
     all.extend(system::commands());
     all.push(mcp::command());

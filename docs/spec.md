@@ -247,6 +247,8 @@ Secrets are files, not Keychain or Secret Service entries, because the sandbox h
 
 Agents get no secrets. A `prepare`, a script job's `run`, a `deliver` or a check gets the secrets of the declared command whose `run` is the same file, and none otherwise, so a brief that fetches from an API declares that API's command.
 
+A person can run a `read` or `change` command themselves, with its secrets, using `jethro call NAME [ARGS]…`, such as when they reply to a report in a chat and want something done that a job would do. It runs from the jobs folder with `JETHRO_FOLDER` set but no job or run, since no job asked for it. A `contact` command refuses, because it runs only from an approved ask. An agent's shell can't use `jethro call`: its sandbox hides the data folder, and with it the list of jobs folders and the secrets.
+
 ### The two apps
 
 Both apps run headless, with no permission prompts, no user or project settings, and no MCP servers but Jethro's.
@@ -350,6 +352,7 @@ Subscription plans meter use in windows that start with the first request. `jeth
 | `start ID` | Note an external job's start and make its run folder. |
 | `ask ID TITLE [--detail TEXT]` | Add an ask from a script or command. |
 | `asks`, `approve NUMBER`, `deny NUMBER`, `close NUMBER` | See and settle asks. |
+| `call [--folder PATH] NAME [ARGS]…` | Run a declared `read` or `change` command yourself, with its secrets. |
 | `review --run RUN --file FILE [--context FILE]…` | Review a draft. |
 | `approved --run RUN --file FILE` | Exit 0 only if this exact content passed review. |
 | `status [--save] [--format markdown]` | The report. |
