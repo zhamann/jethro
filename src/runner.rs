@@ -13,7 +13,7 @@ use crate::folder::Folder;
 use crate::job::{Evidence, Job, Kind};
 use crate::process::{self, Output, Spec};
 use crate::runs::{self, NewRun, Run, Status};
-use crate::{locks, state, time};
+use crate::{locks, state, time, tools};
 
 pub fn lock_path(context: &Context, run: i64) -> PathBuf {
     context.locks().join(format!("run-{run}.lock"))
@@ -181,7 +181,7 @@ fn go(
     let prepared = match &job.prepare {
         Some(words) => {
             let done = process::run(
-                &spec(context, folder, words, &folder.path, env.clone(), None),
+                &spec(context, folder, words, &folder.path, env.clone(), None)?,
                 Output::Capture,
                 std_duration(config.prepare_limit),
             )?;
@@ -262,7 +262,7 @@ fn go(
                 .as_ref()
                 .ok_or_else(|| Error::failed("A script job needs `run`."))?;
             process::run(
-                &spec(context, folder, words, &folder.path, env, None),
+                &spec(context, folder, words, &folder.path, env, None)?,
                 Output::File(log.to_path_buf()),
                 limit,
             )?
@@ -286,9 +286,9 @@ pub fn spec(
     folder: &Folder,
     words: &[String],
     cwd: &Path,
-    env: std::collections::BTreeMap<String, String>,
+    mut env: std::collections::BTreeMap<String, String>,
     stdin: Option<String>,
-) -> Spec {
+) -> Result<Spec> {
     let (first, rest) = words
         .split_first()
         .map_or(("", &[][..]), |(first, rest)| (first.as_str(), rest));
@@ -302,13 +302,16 @@ pub fn spec(
         args.extend(["--data".to_string(), context.data.display().to_string()]);
     }
     args.extend(rest.iter().cloned());
-    Spec {
+    if first != "jethro" {
+        tools::secrets_for(context, folder, &program, &mut env)?;
+    }
+    Ok(Spec {
         program,
         args,
         cwd: cwd.to_path_buf(),
         env,
         stdin,
-    }
+    })
 }
 
 pub fn prompt(
@@ -540,7 +543,7 @@ fn deliver(
     );
     let body = run.view(config.timezone).to_string();
     let done = process::run(
-        &spec(context, folder, words, &folder.path, env, Some(body)),
+        &spec(context, folder, words, &folder.path, env, Some(body))?,
         Output::Capture,
         std_duration(config.command_limit),
     )?;
