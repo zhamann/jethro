@@ -1,0 +1,37 @@
+# Jethro
+
+Hand routine work to AI agents that run on a schedule on your own computer, and hear back only about what needs you.
+
+Each job is a Markdown file in a folder you keep in Git: when it runs, what done means, and what the agent should do. Jethro starts it on time, with Claude Code or Codex, in the operating system's sandbox, so the agent's shell can write only its own folder, reach no network and read none of your keys. Anything that touches the outside world goes through a short list of commands you wrote, which Jethro runs for the agent. A second agent that didn't write the work reviews it before it's published. Anything that would contact someone or spend money waits for you to approve that exact action. Each morning, one report says what ran, what broke and what's waiting on you.
+
+It's for macOS and Linux.
+
+The name is Jethro's advice to Moses in Exodus 18:22: "Let them judge the people at all seasons: and it shall be, that every great matter they shall bring unto thee, but every small matter they shall judge: so shall it be easier for thyself."
+
+**Status:** in design. [docs/spec.md](docs/spec.md) describes how it works, and the code comes next.
+
+## A job
+
+```markdown
+---
+id: weekly-brief
+app: claude
+schedule: Mon 05:00
+late_after: 4h
+done_when: this week's brief is in the archive
+evidence: file
+approval: none
+commands: [feeds, publish]
+prepare: bin/feeds digest
+review: review.md
+---
+# Weekly brief
+
+Read the posts `prepare` listed and write a brief of under 300 words...
+```
+
+[sample/](sample) is a complete made-up jobs folder.
+
+## License
+
+Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option.

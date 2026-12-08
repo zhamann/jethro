@@ -1,0 +1,12 @@
+#!/bin/sh
+# A stand-in for a real fetcher, so the sample runs offline.
+set -e
+case "$1" in
+  digest)
+    printf '%s\n' '[{"title": "Lanternfish 2.0 released", "url": "https://example.com/lanternfish-2"}]' > "$JETHRO_RUN/posts.json"
+    echo "posts.json in your working folder has this week's 1 post."
+    ;;
+  *)
+    echo '[{"title": "Lanternfish 2.0 released", "url": "https://example.com/lanternfish-2"}]'
+    ;;
+esac
