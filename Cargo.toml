@@ -1,0 +1,22 @@
+[package]
+name = "jethro"
+version = "0.1.0"
+edition = "2024"
+description = "Hand routine work to AI agents that run on a schedule on your own computer."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10"
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
+dirs = "7"
+libc = "0.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+strsim = "0.11"
+toml = "1"
+
+[dev-dependencies]
+tempfile = "3"

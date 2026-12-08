@@ -8,7 +8,24 @@ It's for macOS and Linux.
 
 The name is Jethro's advice to Moses in Exodus 18:22: "Let them judge the people at all seasons: and it shall be, that every great matter they shall bring unto thee, but every small matter they shall judge: so shall it be easier for thyself."
 
-**Status:** in design. [docs/spec.md](docs/spec.md) describes how it works, and the code comes next.
+**Status:** early. It runs jobs on Claude Code and Codex on macOS. The Linux pieces are built and tested, but no real job has run on Linux yet. [docs/spec.md](docs/spec.md) describes how it works.
+
+## Install
+
+Download the archive for your platform from [Releases](https://github.com/zhamann/jethro/releases), and put `jethro` somewhere on your `PATH`, such as `~/.local/bin`. Or build it with `cargo install --git https://github.com/zhamann/jethro`.
+
+Then make a jobs folder, check your setup, and start the schedule:
+
+```sh
+jethro init ~/jobs                # a jobs folder with an example job, registered
+jethro check                      # apps signed in, sandbox, secrets, every job's needs
+jethro install                    # runs `jethro tick` every five minutes
+jethro run example --wait         # try a job now; until it's live, it only rehearses
+jethro live example               # switch it on
+jethro status --format markdown   # the report
+```
+
+`jethro search "<task>"` finds the command for anything else, and `jethro schema <command>` shows its fields.
 
 ## A job
 
