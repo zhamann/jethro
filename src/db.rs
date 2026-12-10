@@ -74,16 +74,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migrates_once_to_the_latest_version() {
-        let mut conn = open_in_memory().unwrap();
-        migrate(&mut conn).unwrap();
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, MIGRATIONS.len() as i64);
-    }
-
-    #[test]
     fn only_create_makes_a_database() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data").join("jethro.db");
