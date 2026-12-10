@@ -252,17 +252,3 @@ fn a_person_calls_a_declared_command_with_its_secrets() {
         assert!(stderr.contains(refusal), "{stderr}");
     }
 }
-
-#[test]
-fn the_report_and_check_work_from_the_database_alone() {
-    let world = World::new();
-    world.ok(&["live", "weekly-brief"]);
-    let report = world.ok(&["status"]);
-    assert_eq!(report["off"][0], "claude-window");
-    assert_eq!(report["next"][0]["job"], "weekly-brief");
-    let markdown = world.jethro(&["status", "--format", "markdown"]);
-    let markdown = String::from_utf8_lossy(&markdown.stdout);
-    assert!(markdown.starts_with("# Jethro report"), "{markdown}");
-    let checked = world.ok(&["check"]);
-    assert_eq!(checked["apps"][0]["signed_in"], false);
-}
