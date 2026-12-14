@@ -28,7 +28,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build:
-    needs: ci
+    needs: version
     strategy:
       matrix:
         include:
@@ -77,7 +77,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
