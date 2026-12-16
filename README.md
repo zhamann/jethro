@@ -16,7 +16,7 @@ Jethro suits work that comes around again and that you'd otherwise start by hand
 
 ## Install
 
-There's no prebuilt release yet, so build it with [Rust](https://rustup.rs):
+Download the archive for your system from the [latest release](https://github.com/zhamann/jethro/releases/latest) (macOS on Apple silicon, Linux on x86_64 or arm64), check it against its `.sha256` file, and put `jethro` somewhere on your `PATH`, such as `~/.local/bin`. Or build it with [Rust](https://rustup.rs):
 
 ```sh
 cargo install --git https://github.com/zhamann/jethro
