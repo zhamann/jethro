@@ -2,8 +2,13 @@
 name = "jethro"
 version = "0.1.0"
 edition = "2024"
-description = "Hand routine work to AI agents that run on a schedule on your own computer."
+description = "Run Claude Code and Codex agents on a schedule on your own computer, sandboxed and reviewed."
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/zhamann/jethro"
+homepage = "https://zhamann.com/projects/jethro/"
+readme = "README.md"
+keywords = ["ai-agents", "scheduler", "claude-code", "codex", "automation"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

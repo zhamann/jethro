@@ -4,7 +4,7 @@ Jethro is a command-line tool, `jethro`, that runs scheduled AI agent jobs on yo
 
 ## Private data
 
-The repository will be public. A real user's jobs, database, runs, logs, settings and secrets never enter it, whether as a file, fixture, test, log, PR text or commit message.
+The repository is public. A real user's jobs, database, runs, logs, settings and secrets never enter it, whether as a file, fixture, test, log, PR text or commit message.
 
 - Examples and tests use only the made-up jobs folder in `sample/`.
 - Write paths with `~` or a made-up user, never a real home folder.
