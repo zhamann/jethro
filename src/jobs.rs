@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use chrono::Duration;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::schedule::Schedule;
+use crate::time;
 
 #[derive(Debug)]
 pub struct Jobs {
     pub folder: PathBuf,
     pub on_failure: Option<String>,
+    pub keep: Option<Duration>,
     pub jobs: Vec<Job>,
 }
 
@@ -18,12 +21,14 @@ pub struct Job {
     pub name: String,
     pub schedule: Schedule,
     pub run: String,
+    pub limit: Option<Duration>,
 }
 
 #[derive(Deserialize)]
 struct RawJob {
     schedule: String,
     run: String,
+    limit: Option<toml::Value>,
 }
 
 impl Jobs {
@@ -42,13 +47,16 @@ impl Jobs {
             Some(_) => return Err("`on_failure` must be a command".to_string()),
             None => None,
         };
+        let limit = length("limit", table.remove("limit"))?;
+        let keep = length("keep", table.remove("keep"))?;
         let jobs = table
             .into_iter()
-            .map(|(name, value)| job(&name, value).map_err(|why| format!("[{name}] {why}")))
+            .map(|(name, value)| job(&name, value, limit).map_err(|why| format!("[{name}] {why}")))
             .collect::<std::result::Result<_, _>>()?;
         Ok(Self {
             folder: folder.to_path_buf(),
             on_failure,
+            keep,
             jobs,
         })
     }
@@ -67,7 +75,22 @@ impl Jobs {
     }
 }
 
-fn job(name: &str, value: toml::Value) -> std::result::Result<Job, String> {
+fn length(name: &str, value: Option<toml::Value>) -> std::result::Result<Option<Duration>, String> {
+    value
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(time::parse_length)
+                .ok_or_else(|| format!("`{name}` must be a length of time, like \"3h\" or \"30d\""))
+        })
+        .transpose()
+}
+
+fn job(
+    name: &str,
+    value: toml::Value,
+    usual_limit: Option<Duration>,
+) -> std::result::Result<Job, String> {
     if !is_name(name) {
         return Err("must be named in lowercase words joined by hyphens".to_string());
     }
@@ -76,7 +99,7 @@ fn job(name: &str, value: toml::Value) -> std::result::Result<Job, String> {
         .ok_or("must be a table with `schedule` and `run`")?;
     if let Some(unknown) = table
         .keys()
-        .find(|key| !["schedule", "run"].contains(&key.as_str()))
+        .find(|key| !["schedule", "run", "limit"].contains(&key.as_str()))
     {
         return Err(format!("has an unknown field `{unknown}`"));
     }
@@ -90,6 +113,7 @@ fn job(name: &str, value: toml::Value) -> std::result::Result<Job, String> {
         name: name.to_string(),
         schedule: Schedule::parse(&raw.schedule)?,
         run: raw.run,
+        limit: length("limit", raw.limit)?.or(usual_limit),
     })
 }
 
@@ -122,6 +146,16 @@ mod tests {
     }
 
     #[test]
+    fn a_job_takes_the_usual_limit_unless_it_sets_its_own() {
+        let jobs = parse(
+            "limit = \"3h\"\n[usual]\nschedule = \"Mon 05:00\"\nrun = \"x\"\n[own]\nschedule = \"Mon 05:00\"\nrun = \"x\"\nlimit = \"10m\"\n",
+        )
+        .unwrap();
+        assert_eq!(jobs.find("usual").unwrap().limit, Some(Duration::hours(3)));
+        assert_eq!(jobs.find("own").unwrap().limit, Some(Duration::minutes(10)));
+    }
+
+    #[test]
     fn one_mistake_refuses_the_whole_file() {
         let good = "[good]\nschedule = \"Mon 05:00\"\nrun = \"true\"\n";
         for (bad, why) in [
@@ -133,11 +167,17 @@ mod tests {
                 "[bad]\nschedule = \"Mon 05:00\"\nrun = \"x\"\nlate = 1",
                 "late",
             ),
+            (
+                "[bad]\nschedule = \"Mon 05:00\"\nrun = \"x\"\nlimit = 3",
+                "limit",
+            ),
             ("[bad", "bad"),
         ] {
             let error = parse(&format!("{good}{bad}")).unwrap_err();
             assert!(error.contains(why), "{bad}: {error}");
         }
-        assert!(parse(&format!("bad = 1\n{good}")).is_err());
+        for bad in ["bad = 1", "limit = \"soon\"", "keep = 30"] {
+            assert!(parse(&format!("{bad}\n{good}")).is_err(), "{bad}");
+        }
     }
 }

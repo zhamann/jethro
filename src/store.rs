@@ -8,7 +8,7 @@ use crate::apps::{App, Reply};
 use crate::error::{Error, Result};
 use crate::time;
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const RUN: &str =
     "SELECT id, job, due_at, started_at, finished_at, folder, log, result, summary FROM runs";
 
@@ -21,6 +21,7 @@ pub struct Settings {
     pub every_minutes: u32,
     pub is_on: bool,
     pub checked_at: DateTime<Utc>,
+    pub on_failure: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,8 +62,20 @@ pub struct Finished {
 pub struct Agent {
     pub app: String,
     pub model: Option<String>,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
+    pub tokens: Tokens,
+}
+
+pub struct Usage {
+    pub job: String,
+    pub model: String,
+    pub runs: i64,
+    pub tokens: Tokens,
+}
+
+pub struct Tokens {
+    pub input: i64,
+    pub cached: i64,
+    pub output: i64,
 }
 
 impl Store {
@@ -93,7 +106,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT jobs_file, every_minutes, is_on, checked_at FROM settings",
+                "SELECT jobs_file, every_minutes, is_on, checked_at, on_failure FROM settings",
                 [],
                 |row| {
                     Ok(Settings {
@@ -101,20 +114,49 @@ impl Store {
                         every_minutes: row.get(1)?,
                         is_on: row.get(2)?,
                         checked_at: moment(row, 3)?.unwrap_or_default(),
+                        on_failure: row.get(4)?,
                     })
                 },
             )
             .optional()?)
     }
 
-    pub fn install(&self, jobs_file: &Path, every_minutes: u32, now: DateTime<Utc>) -> Result<()> {
+    pub fn install(
+        &self,
+        jobs_file: &Path,
+        every_minutes: u32,
+        on_failure: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO settings (id, jobs_file, every_minutes, is_on, checked_at) VALUES (1, ?1, ?2, 1, ?3)
+            "INSERT INTO settings (id, jobs_file, every_minutes, is_on, checked_at, on_failure)
+             VALUES (1, ?1, ?2, 1, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET jobs_file = excluded.jobs_file,
-               every_minutes = excluded.every_minutes, is_on = 1, checked_at = excluded.checked_at",
-            params![jobs_file.display().to_string(), every_minutes, time::stamp(now)],
+               every_minutes = excluded.every_minutes, is_on = 1, checked_at = excluded.checked_at,
+               on_failure = excluded.on_failure, is_broken = 0",
+            params![
+                jobs_file.display().to_string(),
+                every_minutes,
+                time::stamp(now),
+                on_failure
+            ],
         )?;
         Ok(())
+    }
+
+    pub fn jobs_file_works(&self, on_failure: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE settings SET on_failure = ?1, is_broken = 0",
+            [on_failure],
+        )?;
+        Ok(())
+    }
+
+    pub fn jobs_file_just_broke(&self) -> Result<bool> {
+        let changed = self
+            .conn
+            .execute("UPDATE settings SET is_broken = 1 WHERE is_broken = 0", [])?;
+        Ok(changed > 0)
     }
 
     pub fn turn_off(&self) -> Result<()> {
@@ -219,12 +261,14 @@ impl Store {
 
     pub fn finish_agent(&self, agent: i64, model: Option<&str>, reply: &Reply) -> Result<()> {
         self.conn.execute(
-            "UPDATE agents SET model = ?2, conversation = ?3, input_tokens = ?4, output_tokens = ?5 WHERE id = ?1",
+            "UPDATE agents SET model = ?2, conversation = ?3, input_tokens = ?4, cached_tokens = ?5,
+               output_tokens = ?6 WHERE id = ?1",
             params![
                 agent,
                 model,
                 reply.conversation,
                 reply.input_tokens,
+                reply.cached_tokens,
                 reply.output_tokens
             ],
         )?;
@@ -246,19 +290,45 @@ impl Store {
 
     pub fn agents(&self, run: i64) -> Result<Vec<Agent>> {
         let mut statement = self.conn.prepare(
-            "SELECT app, model, sum(input_tokens), sum(output_tokens) FROM agents
+            "SELECT app, model, sum(input_tokens), sum(cached_tokens), sum(output_tokens) FROM agents
              WHERE run_id = ?1 GROUP BY app, model ORDER BY min(id)",
         )?;
         let rows = statement.query_map([run], |row| {
             Ok(Agent {
                 app: row.get(0)?,
                 model: row.get(1)?,
-                input_tokens: row.get(2)?,
-                output_tokens: row.get(3)?,
+                tokens: tokens(row, 2)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    pub fn usage(&self, since: DateTime<Utc>) -> Result<Vec<Usage>> {
+        let mut statement = self.conn.prepare(
+            "SELECT job, coalesce(model, app), count(DISTINCT runs.id),
+               sum(input_tokens), sum(cached_tokens), sum(output_tokens)
+             FROM agents JOIN runs ON runs.id = agents.run_id
+             WHERE started_at >= ?1
+             GROUP BY 1, 2 ORDER BY sum(input_tokens + output_tokens) DESC, 1, 2",
+        )?;
+        let rows = statement.query_map([time::stamp(since)], |row| {
+            Ok(Usage {
+                job: row.get(0)?,
+                model: row.get(1)?,
+                runs: row.get(2)?,
+                tokens: tokens(row, 3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+fn tokens(row: &Row, first: usize) -> rusqlite::Result<Tokens> {
+    Ok(Tokens {
+        input: row.get(first)?,
+        cached: row.get(first + 1)?,
+        output: row.get(first + 2)?,
+    })
 }
 
 fn moment(row: &Row, column: usize) -> rusqlite::Result<Option<DateTime<Utc>>> {

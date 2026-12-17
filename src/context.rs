@@ -36,6 +36,10 @@ impl Context {
         self.data.join("lock")
     }
 
+    pub fn runs(&self) -> PathBuf {
+        self.data.join("runs")
+    }
+
     pub fn logs(&self) -> PathBuf {
         self.data.join("logs")
     }

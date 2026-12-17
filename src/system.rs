@@ -34,7 +34,12 @@ pub fn install(context: &Context, path: &Path, every_minutes: u32) -> Result<Str
         .create(context.logs())?;
     let _lock = runner::take_lock(context)?;
     let store = context.store()?;
-    store.install(&file, every_minutes, context.now())?;
+    store.install(
+        &file,
+        every_minutes,
+        jobs.on_failure.as_deref(),
+        context.now(),
+    )?;
     Scheduler::here(context).turn_on(every_minutes)?;
     let count = match jobs.jobs.len() {
         1 => "1 job".to_string(),

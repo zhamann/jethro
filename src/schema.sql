@@ -7,7 +7,10 @@ CREATE TABLE settings (
     CONSTRAINT "The interval divides evenly into an hour." CHECK (every_minutes > 0 AND 60 % every_minutes = 0),
   is_on INTEGER NOT NULL
     CONSTRAINT "The schedule is on or off." CHECK (is_on IN (0, 1)),
-  checked_at TEXT NOT NULL
+  checked_at TEXT NOT NULL,
+  on_failure TEXT,
+  is_broken INTEGER NOT NULL DEFAULT 0
+    CONSTRAINT "The jobs file is broken or it isn't." CHECK (is_broken IN (0, 1))
 ) STRICT;
 
 CREATE TABLE runs (
@@ -42,6 +45,7 @@ CREATE TABLE agents (
   conversation TEXT,
   model TEXT,
   input_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 

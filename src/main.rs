@@ -7,6 +7,7 @@ use error::{Error, Result};
 
 mod agent;
 mod apps;
+mod cleanup;
 mod cli;
 mod context;
 mod error;

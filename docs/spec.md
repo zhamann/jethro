@@ -10,6 +10,8 @@ Jobs are listed in one file, `jobs.toml`:
 
 ```toml
 on_failure = "bin/alert"
+limit = "2h"
+keep = "90d"
 
 [weekly-brief]
 schedule = "Mon 05:00"
@@ -18,11 +20,20 @@ run = "news/run"
 [backup-check]
 schedule = "daily 08:00, 20:00"
 run = "bin/backups --newest"
+limit = "5m"
 ```
 
-A job's name is lowercase words joined by hyphens. `run` is a shell command, run from the folder that holds `jobs.toml`. `on_failure` is an optional command that runs when a job fails.
+A job's name is lowercase words joined by hyphens. `run` is a shell command, run from the folder that holds `jobs.toml`. Everything else is optional:
 
-A mistake anywhere in the file stops every job, and `jethro status` shows the error, so a typo can't quietly unschedule one.
+| Setting | Does |
+|---|---|
+| `on_failure` | A command to run when a job fails. |
+| `limit` | How long a job may run before it's ended and counts as failed. At the top of the file it applies to every job, and a job can set its own. Without one, a stuck job holds up all the others. Time the computer spends asleep doesn't count. |
+| `keep` | How long to keep each run's files and logs. `jethro history` still lists a run after they're deleted. Without it, they're kept forever. |
+
+A length of time is a number and `s`, `m`, `h` or `d`, like `90s` or `30d`.
+
+A mistake anywhere in the file stops every job, so a typo can't quietly unschedule one. `jethro status` shows the error, and the schedule runs the last `on_failure` it read from the file, once each time the file breaks.
 
 ## Schedules
 
@@ -46,9 +57,12 @@ Times are the computer's own. When the clocks change, a time that happens twice 
 | `jethro run NAME` | Run one job now, in your terminal. |
 | `jethro status` | Show whether the schedule is on, what's running, and each job's last result and next run. |
 | `jethro history NAME` | Show a job's latest 20 runs: when each started, how long it took, its result, the models and tokens it used, and where its files and log are. |
+| `jethro usage [--days 7]` | Show the tokens each job's agents used, by model. |
 | `jethro agent APP [PROMPT]…` | Start a sandboxed agent from a script. See [agents](#agents). |
 
-An error is one readable sentence on stderr, with exit code 1, or 2 for a usage error.
+An error is one readable sentence on stderr, with exit code 1, or 2 when the command was typed wrong.
+
+Tokens in are the ones the model read for the first time, cached are the ones it reread from its cache, which cost much less, and out are the ones it wrote. Only agents started with `jethro agent` are counted, and one that was stopped before it finished counts as zero.
 
 ## The schedule
 
@@ -64,7 +78,7 @@ Exit code 0 means the run worked, and anything else means it failed. The last li
 
 Jethro's data folder is `~/Library/Application Support/jethro` on macOS and `~/.local/share/jethro` on Linux, or `--data DIR`. It holds a SQLite database of runs, each run's folder at `runs/NAME/YYYYMMDD-HHMMSS`, and each run's log, which is kept where agents can't write.
 
-When a scheduled run fails, including one that was killed or never started, Jethro runs `on_failure` with that run's environment and its summary on stdin.
+When a scheduled run fails, including one that was killed or never started, Jethro runs `on_failure` with that run's environment and its summary on stdin. When `jobs.toml` is broken, there's no run, so `JETHRO_JOB` is `jobs.toml`, `JETHRO_RUN` isn't set, and stdin is the error. `on_failure` gets ten minutes.
 
 ## Agents
 
@@ -99,4 +113,11 @@ The agent runs in the app's own sandbox, and doesn't start if the sandbox can't.
 
 The script itself isn't sandboxed. It should treat what an agent wrote as text to check or publish, and never run it, because a page the agent read may have misled it.
 
-If the app fails, is signed out or hits a usage limit, `jethro agent` exits 1 and says which.
+If the app fails or is signed out, `jethro agent` says so and exits 1. If it hit a usage limit, it exits 3, so a script can try the other app:
+
+```sh
+jethro agent claude news/write.md || {
+  [ $? -eq 3 ] || exit 1
+  jethro agent codex news/write.md
+}
+```

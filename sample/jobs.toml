@@ -1,4 +1,6 @@
 on_failure = "bin/alert"
+limit = "2h"
+keep = "90d"
 
 [weekly-brief]
 schedule = "Mon 05:00"
@@ -7,3 +9,4 @@ run = "news/run"
 [backup-check]
 schedule = "daily 08:00, 20:00"
 run = "bin/backups --newest"
+limit = "5m"

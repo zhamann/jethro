@@ -28,7 +28,7 @@ echo '{"type":"system","subtype":"init","model":"claude-made-up"}'
 link=https://example.com/wrong
 case "$*" in *"--resume talk-1"*) link=https://example.com/lanternfish-2 ;; esac
 echo "[Lanternfish 2.0]($link) is out." > brief.md
-echo '{"type":"result","is_error":false,"result":"Wrote it","session_id":"talk-1","usage":{"input_tokens":1000,"output_tokens":20}}'
+echo '{"type":"result","is_error":false,"result":"Wrote it","session_id":"talk-1","usage":{"input_tokens":1000,"cache_read_input_tokens":5000,"output_tokens":20}}'
 "#;
 
 struct Ran {
@@ -181,11 +181,90 @@ fn writes_checks_fixes_and_publishes_a_brief() {
 
     let history = bench.ok(&["history", "weekly-brief"]);
     assert!(
-        history.contains("claude-made-up: 2,000 tokens in, 40 out"),
+        history.contains("claude-made-up: 2,000 tokens in, 10,000 cached, 40 out"),
         "{history}"
     );
     assert!(history.contains("  ok in "), "{history}");
     assert!(bench.ok(&["status"]).contains("Published archive/"));
+
+    bench.ok(&["run", "weekly-brief"]);
+    let usage = bench.ok(&["usage", "--days", "30"]);
+    let words: Vec<&str> = usage.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(
+        words,
+        [
+            "weekly-brief",
+            "claude-made-up",
+            "2",
+            "4,000",
+            "20,000",
+            "80"
+        ]
+    );
+}
+
+#[test]
+fn a_job_that_outlasts_its_limit_fails_and_lets_the_next_one_run() {
+    let bench = Bench::installed(
+        r#"
+on_failure = "bin/alert"
+limit = "1s"
+[stuck]
+schedule = "every 1440m"
+run = "sleep 60; touch finished"
+[next]
+schedule = "every 60m"
+run = "touch ran"
+"#,
+    );
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    assert_eq!(
+        bench.read("home/jobs/failures.txt"),
+        "stuck: Stopped at its time limit of 1s\n"
+    );
+    assert!(bench.path("home/jobs/ran").exists());
+    assert!(!bench.path("home/jobs/finished").exists());
+}
+
+#[test]
+fn old_files_are_deleted_and_the_history_stays() {
+    let job = "[job]\nschedule = \"every 525600m\"\nrun = \"touch $JETHRO_RUN/made; echo fine\"\n";
+    let bench = Bench::installed(job);
+    bench.ok(&["run", "job"]);
+    for old in [
+        "data/runs/job/20260101-000000",
+        "data/logs/job/20260101-000000.log",
+        "data/logs/job/20260101-000000.agent-1.jsonl",
+        "data/logs/job/notes",
+    ] {
+        let path = bench.path("").join(old);
+        if old.contains("runs") {
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("made"), "").unwrap();
+        } else {
+            std::fs::write(path, "").unwrap();
+        }
+    }
+    bench.ok(&["tick"]);
+    assert_eq!(names(&bench.path("data/runs/job")), 2);
+
+    bench.write("home/jobs/jobs.toml", &format!("keep = \"1d\"\n{job}"));
+    bench.ok(&["tick"]);
+    assert_eq!(names(&bench.path("data/runs/job")), 1);
+    assert_eq!(names(&bench.path("data/logs/job")), 2);
+    assert!(!bench.ok(&["history", "job"]).contains("deleted"));
+
+    bench.write("home/jobs/jobs.toml", &format!("keep = \"1s\"\n{job}"));
+    thread::sleep(Duration::from_secs(3));
+    bench.ok(&["tick"]);
+    assert_eq!(names(&bench.path("data/runs/job")), 0);
+    assert!(bench.path("data/logs/job/notes").exists());
+    let history = bench.ok(&["history", "job"]);
+    assert!(
+        history.contains("fine") && history.contains("Files: deleted"),
+        "{history}"
+    );
 }
 
 #[test]
@@ -253,8 +332,9 @@ fn uninstall_ends_the_running_job_and_stops_the_schedule() {
 }
 
 #[test]
-fn a_mistake_in_the_jobs_stops_all_of_them() {
-    let good = "[good]\nschedule = \"every 60m\"\nrun = \"touch ran\"\n";
+fn a_mistake_in_the_jobs_stops_all_of_them_and_alerts_once() {
+    let good =
+        "on_failure = \"bin/alert\"\n[good]\nschedule = \"every 60m\"\nrun = \"touch ran\"\n";
     let bench = Bench::installed(good);
     bench.write(
         "home/jobs/jobs.toml",
@@ -262,6 +342,10 @@ fn a_mistake_in_the_jobs_stops_all_of_them() {
     );
     bench.last_checked("2026-01-05T00:00:00Z");
     assert!(bench.fails(&["tick"]).contains("[bad]"));
+    assert!(bench.fails(&["tick"]).contains("[bad]"));
+    let alerts = bench.read("home/jobs/failures.txt");
+    assert_eq!(alerts.matches("jobs.toml: No jobs will run").count(), 1);
+    assert!(alerts.contains("[bad]"), "{alerts}");
     assert!(bench.fails(&["status"]).contains("[bad]"));
     assert!(
         bench
@@ -272,6 +356,10 @@ fn a_mistake_in_the_jobs_stops_all_of_them() {
     bench.write("home/jobs/jobs.toml", good);
     bench.ok(&["tick"]);
     assert!(bench.path("home/jobs/ran").exists());
+    bench.write("home/jobs/jobs.toml", "[unfinished");
+    bench.fails(&["tick"]);
+    let alerts = bench.read("home/jobs/failures.txt");
+    assert_eq!(alerts.matches("jobs.toml: No jobs will run").count(), 2);
 }
 
 #[test]
@@ -342,4 +430,9 @@ fn an_agent_says_why_it_failed_and_works_only_inside_a_job() {
         error.trim_end(),
         "brief failed: Codex hit its usage limit, which resets 4:05 PM."
     );
+    bench.write(
+        "home/jobs/jobs.toml",
+        "[brief]\nschedule = \"every 60m\"\nrun = \"echo hello | jethro agent codex; echo exited $?\"\n",
+    );
+    assert!(bench.ok(&["run", "brief"]).contains("exited 3"));
 }

@@ -5,7 +5,7 @@ use crate::context::Context;
 use crate::error::Result;
 use crate::jobs::Jobs;
 use crate::lock::Lock;
-use crate::store::{Agent, Run};
+use crate::store::{Agent, Run, Tokens};
 use crate::time::{length, spoken};
 
 const RECENT: u32 = 20;
@@ -68,6 +68,36 @@ pub fn history(context: &Context, name: &str) -> Result<String> {
     Ok(entries.join("\n\n"))
 }
 
+pub fn usage(context: &Context, days: u32) -> Result<String> {
+    let (store, _) = context.installed()?;
+    let period = match days {
+        1 => "day".to_string(),
+        days => format!("{days} days"),
+    };
+    let used = store.usage(context.now() - Duration::days(i64::from(days)))?;
+    if used.is_empty() {
+        return Ok(format!("No agents have run in the last {period}."));
+    }
+    let mut rows = vec![["JOB", "MODEL", "RUNS", "IN", "CACHED", "OUT"].map(String::from)];
+    for usage in used {
+        let Tokens {
+            input,
+            cached,
+            output,
+        } = usage.tokens;
+        rows.push([
+            usage.job,
+            usage.model,
+            grouped(usage.runs),
+            grouped(input),
+            grouped(cached),
+            grouped(output),
+        ]);
+    }
+    let heading = format!("Tokens agents used in the last {period}, most first:\n");
+    Ok([vec![heading], aligned(&rows)].concat().join("\n"))
+}
+
 fn entry(run: &Run, agents: &[Agent], busy: bool, zone: Tz) -> String {
     let Some(started) = &run.started else {
         return "Waiting to start".to_string();
@@ -81,14 +111,20 @@ fn entry(run: &Run, agents: &[Agent], busy: bool, zone: Tz) -> String {
     }
     for agent in agents {
         lines.push(format!(
-            "{}: {} tokens in, {} out",
+            "{}: {} tokens in, {} cached, {} out",
             agent.model.as_deref().unwrap_or(&agent.app),
-            grouped(agent.input_tokens),
-            grouped(agent.output_tokens)
+            grouped(agent.tokens.input),
+            grouped(agent.tokens.cached),
+            grouped(agent.tokens.output)
         ));
     }
-    lines.push(format!("Files: {}", started.folder.display()));
-    lines.push(format!("Log: {}", started.log.display()));
+    for (label, path) in [("Files", &started.folder), ("Log", &started.log)] {
+        lines.push(if path.exists() {
+            format!("{label}: {}", path.display())
+        } else {
+            format!("{label}: deleted")
+        });
+    }
     lines
         .into_iter()
         .fold(heading, |entry, line| format!("{entry}\n  {line}"))
@@ -123,8 +159,8 @@ fn grouped(number: i64) -> String {
     text
 }
 
-fn aligned(rows: &[[String; 5]]) -> Vec<String> {
-    let widths: Vec<usize> = (0..5)
+fn aligned<const COLUMNS: usize>(rows: &[[String; COLUMNS]]) -> Vec<String> {
+    let widths: Vec<usize> = (0..COLUMNS)
         .map(|column| {
             rows.iter()
                 .map(|row| row[column].chars().count())

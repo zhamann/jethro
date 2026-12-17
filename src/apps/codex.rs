@@ -60,8 +60,10 @@ pub fn read(transcript: &str) -> Reply {
                 reply.answer = text(&event["item"]["text"]);
             }
             Some("turn.completed") => {
-                reply.input_tokens = event["usage"]["input_tokens"].as_i64().unwrap_or(0);
-                reply.output_tokens = event["usage"]["output_tokens"].as_i64().unwrap_or(0);
+                let usage = |key: &str| event["usage"][key].as_i64().unwrap_or(0);
+                reply.cached_tokens = usage("cached_input_tokens");
+                reply.input_tokens = usage("input_tokens") - reply.cached_tokens;
+                reply.output_tokens = usage("output_tokens");
             }
             Some("error") => reply.complaint = text(&event["message"]),
             Some("turn.failed") => reply.complaint = text(&event["error"]["message"]),
@@ -131,7 +133,10 @@ mod tests {
         let reply = read(transcript);
         assert_eq!(reply.answer.as_deref(), Some("Done"));
         assert_eq!(reply.conversation.as_deref(), Some("t1"));
-        assert_eq!((reply.input_tokens, reply.output_tokens), (9, 2));
+        assert_eq!(
+            (reply.input_tokens, reply.cached_tokens, reply.output_tokens),
+            (5, 4, 2)
+        );
         let failed = read(r#"{"type":"turn.failed","error":{"message":"usage limit reached"}}"#);
         assert_eq!(failed.complaint.as_deref(), Some("usage limit reached"));
     }
