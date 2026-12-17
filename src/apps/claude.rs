@@ -1,31 +1,29 @@
-//! How to start Claude Code. Nothing outside this module names its flags.
-
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{SERVER, Sandbox, Server, words};
+use super::{Reply, Session, Start, shown, words};
 
-const TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch";
-const WEB: &str = "WebSearch,WebFetch";
+// WARNING: Glob and Grep search outside the sandbox, so an agent searches with its shell instead.
+const TOOLS: &str = "Bash,Read,Edit,Write,WebSearch,WebFetch";
+pub const SIGN_IN: &str = "claude auth login";
 
-pub fn agent(model: Option<&str>, sandbox: &Sandbox, server: &Server, label: &str) -> Vec<String> {
+pub fn arguments(start: &Start) -> Vec<String> {
+    let sandbox = start.sandbox;
     let rule = |tool: &str, path: &Path| format!("{tool}(/{}/**)", path.display());
-    let mut allow = words(&["Bash", "Glob", "Grep", "WebSearch", "WebFetch"]);
-    allow.push(format!("mcp__{SERVER}"));
+    let mut allow = words(&["Bash", "WebSearch", "WebFetch"]);
     for path in sandbox.readable.iter().chain([&sandbox.work]) {
         allow.push(rule("Read", path));
     }
     allow.push(rule("Edit", &sandbox.work));
     allow.push(rule("Write", &sandbox.work));
-    let paths = |paths: &[PathBuf]| -> Vec<String> {
-        paths
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect()
-    };
-    let mut readable = paths(&sandbox.readable);
-    readable.push(sandbox.work.display().to_string());
+    let readable: Vec<String> = sandbox
+        .readable
+        .iter()
+        .chain([&sandbox.work])
+        .map(|path| shown(path))
+        .collect();
+    let hidden: Vec<String> = sandbox.hidden.iter().map(|path| shown(path)).collect();
     let settings = json!({
         "permissions": { "allow": allow, "deny": [] },
         "sandbox": {
@@ -34,18 +32,13 @@ pub fn agent(model: Option<&str>, sandbox: &Sandbox, server: &Server, label: &st
             "allowUnsandboxedCommands": false,
             "autoAllowBashIfSandboxed": true,
             "filesystem": {
-                "allowWrite": [sandbox.work.display().to_string()],
-                "denyRead": paths(&sandbox.hidden),
+                "allowWrite": [shown(&sandbox.work)],
+                "denyRead": hidden,
                 "allowRead": readable,
             },
         },
     });
-    let servers = json!({ "mcpServers": { SERVER: {
-        "command": server.program.display().to_string(),
-        "args": server.args,
-    }}});
-    let mut args = model_flag(model);
-    args.extend(words(&[
+    let mut args = words(&[
         "-p",
         "--output-format",
         "stream-json",
@@ -56,125 +49,117 @@ pub fn agent(model: Option<&str>, sandbox: &Sandbox, server: &Server, label: &st
         "none",
         "--setting-sources",
         "",
+        "--strict-mcp-config",
+        "--tools",
+        TOOLS,
         "--settings",
-    ]));
+    ]);
     args.push(settings.to_string());
-    args.extend(words(&["--strict-mcp-config", "--mcp-config"]));
-    args.push(servers.to_string());
-    args.extend(words(&["--tools", TOOLS, "--name", label]));
-    args
-}
-
-/// A reviewer with the web tools and nothing else. It answers on stdout.
-pub fn reviewer(model: Option<&str>, schema: &str) -> Vec<String> {
-    let mut args = model_flag(model);
-    args.extend(words(&[
-        "-p",
-        "--output-format",
-        "json",
-        "--json-schema",
-        schema,
-    ]));
-    args.extend(words(&[
-        "--tools",
-        WEB,
-        "--allowedTools",
-        WEB,
-        "--setting-sources",
-        "",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-    ]));
-    args
-}
-
-pub fn review_answer(stdout: &str) -> Option<Value> {
-    let value: Value = serde_json::from_str(stdout.trim()).ok()?;
-    if value.get("is_error") == Some(&Value::Bool(true)) {
-        return None;
+    if let Some(model) = start.model {
+        args.extend(words(&["--model", model]));
     }
-    value
-        .get("structured_output")
-        .cloned()
-        .filter(|value| !value.is_null())
+    match start.session {
+        Session::Single => args.extend(words(&["--no-session-persistence"])),
+        Session::New => {}
+        Session::Continued(conversation) => args.extend(words(&["--resume", conversation])),
+    }
+    args
 }
 
-pub fn ping() -> Vec<String> {
-    words(&[
-        "-p",
-        "--model",
-        "haiku",
-        "--effort",
-        "low",
-        "--tools",
-        "",
-        "--system-prompt",
-        "Reply OK.",
-        "--setting-sources",
-        "",
-        "--strict-mcp-config",
-        "--disable-slash-commands",
-        "--no-session-persistence",
-        "--output-format",
-        "json",
-        "OK?",
-    ])
-}
-
-pub fn status() -> Vec<String> {
-    words(&["auth", "status"])
-}
-
-pub fn signed_in(stdout: &str) -> bool {
-    serde_json::from_str::<Value>(stdout).is_ok_and(|status| status["loggedIn"] == json!(true))
-}
-
-pub const SIGN_IN: &str = "claude auth login";
-
-fn model_flag(model: Option<&str>) -> Vec<String> {
-    model
-        .map(|model| words(&["--model", model]))
-        .unwrap_or_default()
+pub fn read(transcript: &str) -> Reply {
+    let mut reply = Reply::default();
+    for event in transcript
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let text = |key: &str| event[key].as_str().map(str::to_string);
+        match event["type"].as_str() {
+            Some("system") if event["subtype"] == "init" => reply.model = text("model"),
+            Some("result") => {
+                let usage = |key: &str| event["usage"][key].as_i64().unwrap_or(0);
+                reply.conversation = text("session_id");
+                reply.input_tokens = usage("input_tokens")
+                    + usage("cache_creation_input_tokens")
+                    + usage("cache_read_input_tokens");
+                reply.output_tokens = usage("output_tokens");
+                if event["is_error"] == false {
+                    reply.answer = text("result");
+                } else {
+                    reply.complaint = text("result");
+                }
+            }
+            _ => {}
+        }
+    }
+    reply
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{after, sandbox};
     use super::*;
-    use crate::apps::tests::{after, sandbox, server};
 
-    #[test]
-    fn sandboxes_the_shell_and_reaches_the_server() {
-        let args = agent(Some("opus"), &sandbox(), &server(), "brief 1");
-        assert_eq!(&args[..3], ["--model", "opus", "-p"]);
-        let settings: Value = serde_json::from_str(after(&args, "--settings")).unwrap();
-        let filesystem = &settings["sandbox"]["filesystem"];
-        assert_eq!(filesystem["allowWrite"], json!(["/data/runs/brief/1"]));
-        assert_eq!(filesystem["denyRead"], json!(["/home/u", "/data"]));
-        assert_eq!(
-            filesystem["allowRead"],
-            json!(["/jobs", "/data/runs/brief/1"])
-        );
-        assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
-        let allow = settings["permissions"]["allow"].as_array().unwrap();
-        assert!(allow.contains(&json!("mcp__jethro")));
-        assert!(allow.contains(&json!("Edit(//data/runs/brief/1/**)")));
-        let servers: Value = serde_json::from_str(after(&args, "--mcp-config")).unwrap();
-        assert_eq!(
-            servers["mcpServers"]["jethro"]["args"],
-            json!(["serve", "--run", "7"])
-        );
-        assert_eq!(after(&args, "--setting-sources"), "");
+    fn start(session: Session) -> Vec<String> {
+        arguments(&Start {
+            model: Some("opus"),
+            session,
+            sandbox: &sandbox(),
+        })
     }
 
     #[test]
-    fn reads_review_answers_and_sign_in() {
-        let answer = r#"{"type":"result","is_error":false,"structured_output":{"approved":true}}"#;
-        assert_eq!(review_answer(answer), Some(json!({"approved": true})));
+    fn sandboxes_the_shell() {
+        let args = start(Session::Single);
+        let settings: Value = serde_json::from_str(after(&args, "--settings")).unwrap();
+        let rules = &settings["sandbox"];
+        assert_eq!(rules["enabled"], true);
+        assert_eq!(rules["failIfUnavailable"], true);
+        assert_eq!(rules["allowUnsandboxedCommands"], false);
         assert_eq!(
-            review_answer(r#"{"is_error":true,"structured_output":{}}"#),
-            None
+            rules["filesystem"],
+            json!({
+                "allowWrite": ["/data/runs/brief/1"],
+                "denyRead": ["/home/u", "/data"],
+                "allowRead": ["/jobs", "/data/runs/brief/1"],
+            })
         );
-        assert!(signed_in(r#"{"loggedIn": true}"#));
-        assert!(!signed_in(r#"{"loggedIn": false}"#));
+        let allow = settings["permissions"]["allow"].as_array().unwrap();
+        assert!(allow.contains(&json!("Edit(//data/runs/brief/1/**)")));
+        assert!(!allow.contains(&json!("Edit(//jobs/**)")));
+        let tools = after(&args, "--tools");
+        assert!(!tools.contains("Grep") && !tools.contains("Glob"));
+        assert_eq!(after(&args, "--permission-mode"), "dontAsk");
+        assert_eq!(after(&args, "--setting-sources"), "");
+        assert_eq!(after(&args, "--model"), "opus");
+    }
+
+    #[test]
+    fn keeps_only_the_sessions_it_may_continue() {
+        let kept = |args: &[String]| !args.contains(&"--no-session-persistence".to_string());
+        assert!(!kept(&start(Session::Single)));
+        assert!(kept(&start(Session::New)));
+        let continued = start(Session::Continued("abc"));
+        assert!(kept(&continued));
+        assert_eq!(after(&continued, "--resume"), "abc");
+    }
+
+    #[test]
+    fn reads_the_answer_and_what_it_used() {
+        let init = r#"{"type":"system","subtype":"init","model":"claude-opus-5-5"}"#;
+        let result = r#"{"type":"result","is_error":false,"result":"Done","session_id":"abc","usage":{"input_tokens":2,"cache_creation_input_tokens":30,"cache_read_input_tokens":400,"output_tokens":5}}"#;
+        assert_eq!(
+            read(&format!("{init}\nnot json\n{result}\n")),
+            Reply {
+                answer: Some("Done".to_string()),
+                conversation: Some("abc".to_string()),
+                model: Some("claude-opus-5-5".to_string()),
+                input_tokens: 432,
+                output_tokens: 5,
+                complaint: None,
+            }
+        );
+        let failed = read(r#"{"type":"result","is_error":true,"result":"You've hit your limit"}"#);
+        assert_eq!(failed.answer, None);
+        assert_eq!(failed.complaint.as_deref(), Some("You've hit your limit"));
     }
 }

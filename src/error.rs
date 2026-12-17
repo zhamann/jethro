@@ -6,6 +6,8 @@ pub enum Error {
     Failed(String),
 }
 
+pub type Result<T> = std::result::Result<T, Error>;
+
 impl Error {
     pub fn usage(message: impl Into<String>) -> Self {
         Self::Usage(message.into())
@@ -15,40 +17,33 @@ impl Error {
         Self::Failed(message.into())
     }
 
-    pub fn exit_code(&self) -> i32 {
+    pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
             Self::Failed(_) => 1,
-        }
-    }
-
-    pub fn message(&self) -> &str {
-        match self {
-            Self::Usage(message) | Self::Failed(message) => message,
         }
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message())
+        match self {
+            Self::Usage(message) | Self::Failed(message) => f.write_str(message),
+        }
     }
 }
 
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Failed(crate::constraint::sentence(&error))
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+            return Self::failed("Jethro's database is busy. Try again in a moment.");
+        }
+        Self::Failed(sentence(&error.to_string()))
     }
 }
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
-        Self::Failed(sentence(&error.to_string()))
-    }
-}
-
-impl From<serde_json::Error> for Error {
-    fn from(error: serde_json::Error) -> Self {
         Self::Failed(sentence(&error.to_string()))
     }
 }
@@ -61,5 +56,3 @@ pub fn sentence(text: &str) -> String {
         None => String::new(),
     }
 }
-
-pub type Result<T> = std::result::Result<T, Error>;

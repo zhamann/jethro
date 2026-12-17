@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+bin/feeds > "$JETHRO_RUN/posts.json"
+jethro agent claude --session writer news/write.md
+if ! bin/check "$JETHRO_RUN/brief.md" > "$JETHRO_RUN/problems.txt"; then
+  jethro agent claude --session writer news/fix.md
+  bin/check "$JETHRO_RUN/brief.md"
+fi
+bin/publish "$JETHRO_RUN/brief.md"

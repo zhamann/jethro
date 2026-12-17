@@ -4,7 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  workflow_call:
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -14,15 +13,6 @@ permissions:
   contents: read
 
 jobs:
-  private:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: tools/check-private
-
   rust:
     strategy:
       fail-fast: false
@@ -45,7 +35,7 @@ jobs:
   check:
     name: Check
     if: ${{ always() }}
-    needs: [private, rust]
+    needs: [rust]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

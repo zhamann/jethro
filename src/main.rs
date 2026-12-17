@@ -1,108 +1,87 @@
-use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use context::Context;
+use error::{Error, Result};
+
+mod agent;
+mod apps;
+mod cli;
+mod context;
+mod error;
+mod jobs;
+mod lock;
+mod process;
+mod report;
+mod runner;
+mod schedule;
+mod store;
+mod system;
+mod time;
+
 fn main() -> ExitCode {
-    let layout = if std::io::stdout().is_terminal() {
-        jethro::Layout::Pretty
-    } else {
-        jethro::Layout::Compact
-    };
-    let outcome = jethro::run(std::env::args_os(), layout, context);
-    let _ = std::io::stdout().write_all(outcome.stdout.as_bytes());
-    let _ = std::io::stderr().write_all(outcome.stderr.as_bytes());
-    ExitCode::from(u8::try_from(outcome.code).unwrap_or(1))
+    process::listen_for_stop();
+    match answer() {
+        Ok(text) => {
+            let text = text.trim_end();
+            if !text.is_empty() {
+                let _ = writeln!(std::io::stdout(), "{text}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "{error}");
+            ExitCode::from(error.exit_code())
+        }
+    }
 }
 
-fn context(data: Option<PathBuf>) -> Result<jethro::Context, jethro::Error> {
-    let home = dirs::home_dir()
-        .ok_or_else(|| jethro::Error::failed("There's no home folder on this system."))?;
-    let data = match data {
-        Some(data) => data,
-        None => match std::env::var_os("JETHRO_DATA").filter(|path| !path.is_empty()) {
-            Some(path) => PathBuf::from(path),
-            None => dirs::data_dir()
-                .map(|dir| dir.join("jethro"))
-                .ok_or_else(|| {
-                    jethro::Error::failed(
-                        "There's no data folder on this system; pass --data or set JETHRO_DATA.",
-                    )
-                })?,
-        },
-    };
-    let data = if data.is_absolute() {
-        data
-    } else {
-        std::env::current_dir()?.join(data)
-    };
-    Ok(jethro::Context {
+fn answer() -> Result<String> {
+    match cli::parse(std::env::args_os())? {
+        cli::Parsed::Text(text) => Ok(text),
+        cli::Parsed::Command(command) => command.run(&context(command.data.as_deref())?),
+    }
+}
+
+fn context(data: Option<&Path>) -> Result<Context> {
+    let home = dirs::home_dir().ok_or_else(|| Error::failed("There's no home folder here."))?;
+    let cwd = std::env::current_dir()?;
+    let data = data
+        .map(|data| cwd.join(data))
+        .or_else(data_of_this_run)
+        .or_else(|| Some(dirs::data_dir()?.join("jethro")))
+        .ok_or_else(|| Error::failed("There's no data folder here. Name one with --data."))?;
+    Ok(Context {
         data,
-        now: chrono::Utc::now(),
-        zone: system_zone(),
         home,
-        cwd: std::env::current_dir()?,
+        cwd,
         exe: std::env::current_exe()?,
-        search_path: std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect())
-            .unwrap_or_default(),
-        environment: std::env::vars().collect(),
-        read_secret: Box::new(read_secret),
+        zone: zone(),
+        clock: chrono::Utc::now,
+        environment: std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .collect(),
     })
 }
 
-fn system_zone() -> chrono_tz::Tz {
-    let named = std::env::var("TZ").ok().filter(|zone| !zone.is_empty());
-    let linked = std::fs::read_link("/etc/localtime")
-        .ok()
-        .and_then(|target| {
-            let text = target.to_string_lossy().into_owned();
-            text.split_once("zoneinfo/")
-                .map(|(_, zone)| zone.to_string())
-        });
+fn data_of_this_run() -> Option<PathBuf> {
+    let run = PathBuf::from(std::env::var_os("JETHRO_RUN")?);
+    let runs = run.parent()?.parent()?;
+    runs.ends_with("runs")
+        .then(|| runs.parent())?
+        .map(Path::to_path_buf)
+}
+
+fn zone() -> chrono_tz::Tz {
+    let named = std::env::var("TZ").ok();
+    let linked = || {
+        let target = std::fs::read_link("/etc/localtime").ok()?;
+        let (_, zone) = target.to_str()?.split_once("zoneinfo/")?;
+        zone.parse().ok()
+    };
     named
-        .or(linked)
         .and_then(|zone| zone.parse().ok())
+        .or_else(linked)
         .unwrap_or(chrono_tz::UTC)
-}
-
-fn read_secret() -> std::io::Result<String> {
-    let mut line = String::new();
-    if std::io::stdin().is_terminal() {
-        eprint!("Value (hidden): ");
-        let _ = std::io::stderr().flush();
-        let hidden = Hidden::start();
-        std::io::stdin().read_line(&mut line)?;
-        drop(hidden);
-        eprintln!();
-    } else {
-        std::io::stdin().read_line(&mut line)?;
-    }
-    Ok(line.trim_end_matches(['\n', '\r']).to_string())
-}
-
-struct Hidden(Option<libc::termios>);
-
-impl Hidden {
-    fn start() -> Self {
-        let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
-        // WARNING: termios calls are unsafe FFI; they only change this terminal's echo flag.
-        let saved = unsafe {
-            (libc::tcgetattr(libc::STDIN_FILENO, settings.as_mut_ptr()) == 0)
-                .then(|| settings.assume_init())
-        };
-        if let Some(saved) = saved {
-            let mut quiet = saved;
-            quiet.c_lflag &= !libc::ECHO;
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet) };
-        }
-        Self(saved)
-    }
-}
-
-impl Drop for Hidden {
-    fn drop(&mut self) {
-        if let Some(saved) = self.0 {
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) };
-        }
-    }
 }

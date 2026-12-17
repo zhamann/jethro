@@ -3,106 +3,98 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use rusqlite::Connection;
 
-use crate::config::Config;
-use crate::db;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::store::{Settings, Store};
 
-pub type ReadSecret = Box<dyn Fn() -> std::io::Result<String>>;
+const PASSED: [&str; 5] = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG"];
+const SYSTEM_PATH: [&str; 6] = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+];
 
 pub struct Context {
     pub data: PathBuf,
-    pub now: DateTime<Utc>,
-    pub zone: Tz,
     pub home: PathBuf,
     pub cwd: PathBuf,
     pub exe: PathBuf,
-    pub search_path: Vec<PathBuf>,
+    pub zone: Tz,
+    pub clock: fn() -> DateTime<Utc>,
     pub environment: BTreeMap<String, String>,
-    pub read_secret: ReadSecret,
 }
 
 impl Context {
-    pub fn database(&self) -> PathBuf {
-        self.data.join("jethro.db")
+    pub fn now(&self) -> DateTime<Utc> {
+        (self.clock)()
     }
 
-    pub fn runs(&self) -> PathBuf {
-        self.data.join("runs")
+    pub fn lock(&self) -> PathBuf {
+        self.data.join("lock")
     }
 
     pub fn logs(&self) -> PathBuf {
         self.data.join("logs")
     }
 
-    pub fn secrets(&self) -> PathBuf {
-        self.data.join("secrets")
+    pub fn store(&self) -> Result<Store> {
+        Store::open(&self.data.join("jethro.db"))
     }
 
-    pub fn workdirs(&self) -> PathBuf {
-        self.data.join("workdirs")
-    }
-
-    pub fn locks(&self) -> PathBuf {
-        self.data.join("locks")
-    }
-
-    pub fn config_file(&self) -> PathBuf {
-        self.data.join("config.toml")
-    }
-
-    pub fn config(&self) -> Result<Config> {
-        Config::load(&self.config_file(), self.zone, &self.home)
-    }
-
-    pub fn open(&self) -> Result<Connection> {
-        db::open(&self.database())
-    }
-
-    pub fn create(&self) -> Result<Connection> {
-        db::create(&self.database())
-    }
-
-    pub fn expand(&self, path: &str) -> PathBuf {
-        expand(&self.home, path)
-    }
-
-    pub fn find_program(&self, name: &str) -> Option<PathBuf> {
-        self.search_path
-            .iter()
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
-    }
-}
-
-pub fn expand(home: &Path, path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => home.join(rest),
-        None if path == "~" => home.to_path_buf(),
-        None => PathBuf::from(path),
-    }
-}
-
-#[cfg(test)]
-pub mod testing {
-    use super::*;
-    use chrono::TimeZone;
-
-    pub fn context(data: &Path) -> Context {
-        Context {
-            data: data.to_path_buf(),
-            now: Utc.with_ymd_and_hms(2026, 12, 7, 14, 0, 0).unwrap(),
-            zone: chrono_tz::America::Chicago,
-            home: data.join("home"),
-            cwd: data.to_path_buf(),
-            exe: PathBuf::from("/usr/local/bin/jethro"),
-            search_path: Vec::new(),
-            environment: BTreeMap::from([
-                ("USER".to_string(), "sam".to_string()),
-                ("LANG".to_string(), "en_US.UTF-8".to_string()),
-            ]),
-            read_secret: Box::new(|| Ok("typed-secret".to_string())),
+    pub fn installed(&self) -> Result<(Store, Settings)> {
+        let nothing = || {
+            Error::failed("No jobs are installed. Run `jethro install PATH` with your jobs.toml.")
+        };
+        if !self.data.join("jethro.db").is_file() {
+            return Err(nothing());
         }
+        let store = self.store()?;
+        let settings = store.settings()?.ok_or_else(nothing)?;
+        Ok((store, settings))
+    }
+
+    pub fn search_path(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for dir in self
+            .exe
+            .parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain([self.home.join(".local/bin")])
+            .chain(SYSTEM_PATH.map(PathBuf::from))
+        {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        dirs
+    }
+
+    pub fn small_environment(&self) -> BTreeMap<String, String> {
+        let mut env: BTreeMap<String, String> = PASSED
+            .iter()
+            .filter_map(|name| {
+                let value = self.environment.get(*name)?;
+                Some((name.to_string(), value.clone()))
+            })
+            .collect();
+        env.insert("HOME".to_string(), self.home.display().to_string());
+        env.entry("LANG".to_string())
+            .or_insert_with(|| "en_US.UTF-8".to_string());
+        for (name, other) in [("USER", "LOGNAME"), ("LOGNAME", "USER")] {
+            if let Some(value) = env.get(other).cloned() {
+                env.entry(name.to_string()).or_insert(value);
+            }
+        }
+        let path: Vec<String> = self
+            .search_path()
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect();
+        env.insert("PATH".to_string(), path.join(":"));
+        env
     }
 }

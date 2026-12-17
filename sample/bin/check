@@ -1,0 +1,19 @@
+#!/bin/sh
+brief=$1
+posts="$(dirname "$brief")/posts.json"
+problems=0
+if [ ! -s "$brief" ]; then
+  echo "There's no brief."
+  exit 1
+fi
+if [ "$(wc -w < "$brief")" -gt 300 ]; then
+  echo "The brief is over 300 words."
+  problems=1
+fi
+for link in $(grep -oE 'https?://[^) ]+' "$brief"); do
+  if ! grep -qF "\"$link\"" "$posts"; then
+    echo "$link isn't one of this week's posts."
+    problems=1
+  fi
+done
+exit $problems

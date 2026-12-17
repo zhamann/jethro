@@ -1,13 +1,27 @@
-//! Starting Claude Code and Codex, behind one interface. Each app's flags live in its own module.
-
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
-use crate::config::App;
+use clap::ValueEnum;
 
 mod claude;
 mod codex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum App {
+    Claude,
+    Codex,
+}
+
+pub struct Start<'a> {
+    pub model: Option<&'a str>,
+    pub session: Session<'a>,
+    pub sandbox: &'a Sandbox,
+}
+
+pub enum Session<'a> {
+    Single,
+    New,
+    Continued(&'a str),
+}
 
 pub struct Sandbox {
     pub work: PathBuf,
@@ -15,112 +29,66 @@ pub struct Sandbox {
     pub hidden: Vec<PathBuf>,
 }
 
-pub struct Server {
-    pub program: PathBuf,
-    pub args: Vec<String>,
+#[derive(Debug, Default, PartialEq)]
+pub struct Reply {
+    pub answer: Option<String>,
+    pub conversation: Option<String>,
+    pub model: Option<String>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub complaint: Option<String>,
 }
 
-pub const SERVER: &str = "jethro";
-
-/// The arguments that start an agent for one run. The prompt goes on stdin.
-pub fn agent(
-    app: App,
-    model: Option<&str>,
-    sandbox: &Sandbox,
-    server: &Server,
-    label: &str,
-) -> Vec<String> {
-    match app {
-        App::Claude => claude::agent(model, sandbox, server, label),
-        App::Codex => codex::agent(model, sandbox, server),
-    }
-}
-
-pub struct ReviewCall {
-    pub args: Vec<String>,
-    pub answer: Option<PathBuf>,
-}
-
-/// The arguments that start a reviewer in `folder`, which holds the answer schema.
-pub fn reviewer(
-    app: App,
-    model: Option<&str>,
-    schema: &Path,
-    folder: &Path,
-    readable: &[PathBuf],
-) -> ReviewCall {
-    match app {
-        App::Claude => ReviewCall {
-            args: claude::reviewer(model, &std::fs::read_to_string(schema).unwrap_or_default()),
-            answer: None,
-        },
-        App::Codex => {
-            let (args, answer) = codex::reviewer(model, schema, folder, readable);
-            ReviewCall {
-                args,
-                answer: Some(answer),
-            }
+impl App {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
         }
     }
-}
 
-pub fn review_answer(app: App, stdout: &str, answer: Option<&Path>) -> Option<Value> {
-    match app {
-        App::Claude => claude::review_answer(stdout),
-        App::Codex => codex::review_answer(answer?),
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
     }
-}
 
-/// One tiny request with no tools, to start a usage window.
-pub fn ping(app: App) -> Vec<String> {
-    match app {
-        App::Claude => claude::ping(),
-        App::Codex => codex::ping(),
+    pub fn arguments(self, start: &Start) -> Vec<String> {
+        match self {
+            Self::Claude => claude::arguments(start),
+            Self::Codex => codex::arguments(start),
+        }
     }
-}
 
-/// The arguments that ask the app whether it's signed in, without starting a model.
-pub fn status(app: App) -> Vec<String> {
-    match app {
-        App::Claude => claude::status(),
-        App::Codex => codex::status(),
+    pub fn read(self, transcript: &str) -> Reply {
+        match self {
+            Self::Claude => claude::read(transcript),
+            Self::Codex => codex::read(transcript),
+        }
     }
-}
 
-pub fn signed_in(app: App, stdout: &str, succeeded: bool) -> bool {
-    match app {
-        App::Claude => succeeded && claude::signed_in(stdout),
-        App::Codex => succeeded,
+    pub fn explain(self, complaint: &str) -> String {
+        let title = self.title();
+        let lower = complaint.to_lowercase();
+        let says = |signs: &[&str]| signs.iter().any(|sign| lower.contains(sign));
+        if says(&LIMIT_SIGNS) {
+            return match reset(complaint) {
+                Some(when) => format!("{title} hit its usage limit, which resets {when}."),
+                None => format!("{title} hit its usage limit."),
+            };
+        }
+        if says(&SIGNED_OUT_SIGNS) {
+            let sign_in = match self {
+                Self::Claude => claude::SIGN_IN,
+                Self::Codex => codex::SIGN_IN,
+            };
+            return format!("{title} is signed out. Run `{sign_in}`.");
+        }
+        let words: Vec<&str> = complaint.split_whitespace().collect();
+        let short: String = words.join(" ").chars().take(300).collect();
+        format!("{title} failed: {short}")
     }
-}
-
-pub fn sign_in(app: App) -> &'static str {
-    match app {
-        App::Claude => claude::SIGN_IN,
-        App::Codex => codex::SIGN_IN,
-    }
-}
-
-fn words(items: &[&str]) -> Vec<String> {
-    items.iter().map(|item| item.to_string()).collect()
-}
-
-pub fn usage(text: &str) -> Option<Value> {
-    text.lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-        .find_map(|value| {
-            value
-                .get("usage")
-                .filter(|usage| usage.is_object())
-                .cloned()
-        })
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Trouble {
-    Limit(Option<String>),
-    SignedOut,
 }
 
 const LIMIT_SIGNS: [&str; 6] = [
@@ -141,18 +109,8 @@ const SIGNED_OUT_SIGNS: [&str; 7] = [
     "401 unauthorized",
 ];
 
-pub fn trouble(text: &str) -> Option<Trouble> {
-    let lower = text.to_lowercase();
-    if LIMIT_SIGNS.iter().any(|sign| lower.contains(sign)) {
-        return Some(Trouble::Limit(reset(text, &lower)));
-    }
-    SIGNED_OUT_SIGNS
-        .iter()
-        .any(|sign| lower.contains(sign))
-        .then_some(Trouble::SignedOut)
-}
-
-fn reset(text: &str, lower: &str) -> Option<String> {
+fn reset(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
     ["try again at ", "resets at ", "reset at ", "resets "]
         .iter()
         .find_map(|lead| lower.rfind(lead).map(|at| at + lead.len()))
@@ -168,10 +126,17 @@ fn reset(text: &str, lower: &str) -> Option<String> {
         .filter(|when| !when.is_empty())
 }
 
+fn words(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| item.to_string()).collect()
+}
+
+fn shown(path: &Path) -> String {
+    path.display().to_string()
+}
+
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use serde_json::json;
 
     pub fn sandbox() -> Sandbox {
         Sandbox {
@@ -181,36 +146,28 @@ pub(crate) mod tests {
         }
     }
 
-    pub fn server() -> Server {
-        Server {
-            program: PathBuf::from("/bin/jethro"),
-            args: vec!["serve".to_string(), "--run".to_string(), "7".to_string()],
-        }
-    }
-
     pub fn after<'a>(args: &'a [String], flag: &str) -> &'a str {
         let at = args.iter().position(|arg| arg == flag).unwrap();
         &args[at + 1]
     }
 
     #[test]
-    fn finds_usage_in_the_last_line_that_has_it() {
-        let text =
-            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3}}\n{\"type\":\"done\"}\n";
-        assert_eq!(usage(text), Some(json!({"input_tokens": 3})));
-    }
-
-    #[test]
-    fn recognizes_limits_and_lost_sign_ins() {
+    fn explains_limits_and_lost_sign_ins() {
         assert_eq!(
-            trouble("You've hit your limit · resets 3am (America/Chicago)"),
-            Some(Trouble::Limit(Some("3am (America/Chicago)".to_string())))
+            App::Claude.explain("You've hit your limit · resets 3am (America/Chicago)"),
+            "Claude Code hit its usage limit, which resets 3am (America/Chicago)."
         );
         assert_eq!(
-            trouble("Usage limit reached. Try again at 4:05 PM."),
-            Some(Trouble::Limit(Some("4:05 PM".to_string())))
+            App::Codex.explain("Usage limit reached. Try again at 4:05 PM."),
+            "Codex hit its usage limit, which resets 4:05 PM."
         );
-        assert_eq!(trouble("Error: Not logged in"), Some(Trouble::SignedOut));
-        assert_eq!(trouble("exit code 1"), None);
+        assert_eq!(
+            App::Codex.explain("Error: Not logged in"),
+            "Codex is signed out. Run `codex login`."
+        );
+        assert_eq!(
+            App::Claude.explain("no such\nmodel"),
+            "Claude Code failed: no such model"
+        );
     }
 }
