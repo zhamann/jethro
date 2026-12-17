@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "$JETHRO_JOB: $(cat)" >> failures.txt

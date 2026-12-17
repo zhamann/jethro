@@ -1,254 +1,345 @@
-//! Runs the real binary against the sample jobs folder, with fake `claude` and `codex`
-//! programs that act like agents: they call Jethro's MCP server, run a command, write a
-//! draft and record the result. No real app, secret store or scheduler is touched.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use rusqlite::Connection;
+use tempfile::TempDir;
 
-/// Acts as an agent when given a Jethro MCP server, and as a usage ping otherwise.
-const FAKE_AGENT: &str = r##"#!/bin/sh
-all="$*"
-case "$all" in
-  *serve*) ;;
-  *) echo '{"type":"result","usage":{"input_tokens":3,"output_tokens":1}}'; exit 0 ;;
+const LAUNCHCTL: &str = r#"#!/bin/sh
+case "$1" in
+  print) [ -e "$HOME/loaded" ] ;;
+  bootstrap) cp "$3" "$HOME/loaded" ;;
+  bootout) rm "$HOME/loaded" ;;
 esac
-cat > "$JETHRO_RUN/stdin.txt"
-for arg in "$@"; do printf '%s\n' "$arg"; done > "$JETHRO_RUN/args.txt"
-run=$(printf '%s' "$all" | sed -n 's/.*"--run", *"\([0-9]*\)".*/\1/p')
-printf '%s\n' "# Lanternfish 2.0" "It's out." > "$JETHRO_RUN/brief.md"
-{
-  echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
-  echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"command","arguments":{"name":"feeds"}}}'
-  echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"record","arguments":{"status":"ok","summary":"Wrote the brief","outputs":["brief.md"]}}}'
-} | jethro --data "$JETHRO_DATA" serve --run "$run" > "$JETHRO_RUN/mcp.txt"
-echo '{"type":"result","usage":{"input_tokens":7,"output_tokens":2}}'
-"##;
+"#;
+const CRONTAB: &str = r#"#!/bin/sh
+case "$1" in
+  -l) cat "$HOME/crontab" 2>/dev/null || { echo "no crontab for sam" >&2; exit 1; } ;;
+  -) cat > "$HOME/crontab" ;;
+esac
+"#;
+const WRITER: &str = r#"#!/bin/sh
+echo "$@" >> "$HOME/calls"
+env > "$HOME/agent-env"
+cat > "$HOME/prompt"
+echo '{"type":"system","subtype":"init","model":"claude-made-up"}'
+link=https://example.com/wrong
+case "$*" in *"--resume talk-1"*) link=https://example.com/lanternfish-2 ;; esac
+echo "[Lanternfish 2.0]($link) is out." > brief.md
+echo '{"type":"result","is_error":false,"result":"Wrote it","session_id":"talk-1","usage":{"input_tokens":1000,"output_tokens":20}}'
+"#;
 
-struct World {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
+struct Ran {
+    code: i32,
+    out: String,
+    err: String,
 }
 
-impl World {
+struct Bench {
+    dir: TempDir,
+}
+
+impl Bench {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        copy(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("sample"),
-            &root.join("jobs"),
-        );
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        for app in ["claude", "codex"] {
-            let path = bin.join(app);
-            std::fs::write(&path, FAKE_AGENT).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bench = Self { dir };
+        for folder in ["home/.local/bin", "system"] {
+            std::fs::create_dir_all(bench.path(folder)).unwrap();
         }
-        std::fs::create_dir_all(root.join("data")).unwrap();
-        std::fs::create_dir_all(root.join("home")).unwrap();
-        std::fs::write(
-            root.join("data/config.toml"),
-            format!(
-                "timezone = \"America/Chicago\"\npath = [\"{}\", \"/usr/bin\", \"/bin\"]\n",
-                bin.display()
-            ),
-        )
-        .unwrap();
-        let world = Self { _dir: dir, root };
-        world.ok(&["add", &world.root.join("jobs").display().to_string()]);
-        world
+        let copied = Command::new("cp")
+            .args(["-R", "sample"])
+            .arg(bench.path("home/jobs"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status();
+        assert!(copied.unwrap().success());
+        bench.program("system/launchctl", LAUNCHCTL);
+        bench.program("system/crontab", CRONTAB);
+        bench
     }
 
-    fn jethro(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_jethro"))
+    fn installed(jobs: &str) -> Self {
+        let bench = Self::new();
+        bench.write("home/jobs/jobs.toml", jobs);
+        bench.ok(&["install", "jobs/jobs.toml"]);
+        bench
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.path(name), text).unwrap();
+    }
+
+    fn program(&self, name: &str, text: &str) {
+        self.write(name, text);
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(self.path(name), mode).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(name)).unwrap_or_default()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let system = self.path("system");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jethro"));
+        command
             .arg("--data")
-            .arg(self.root.join("data"))
+            .arg(self.path("data"))
             .args(args)
+            .current_dir(self.path("home"))
             .env_clear()
-            .env("HOME", self.root.join("home"))
-            .env("USER", "sam")
-            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.path("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", system.display()))
             .env("TZ", "America/Chicago")
-            .output()
+            .env("SECRET", "hunter2")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn call(&self, args: &[&str]) -> Ran {
+        let output = self.command(args).output().unwrap();
+        Ran {
+            code: output.status.code().unwrap_or(-1),
+            out: String::from_utf8(output.stdout).unwrap(),
+            err: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let ran = self.call(args);
+        assert_eq!(ran.code, 0, "{args:?}: {}{}", ran.out, ran.err);
+        ran.out
+    }
+
+    fn fails(&self, args: &[&str]) -> String {
+        let ran = self.call(args);
+        assert_ne!(ran.code, 0, "{args:?}: {}", ran.out);
+        ran.err
+    }
+
+    fn start(&self, args: &[&str]) -> Child {
+        self.command(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
             .unwrap()
     }
 
-    fn ok(&self, args: &[&str]) -> Value {
-        let output = self.jethro(args);
-        assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    }
-
-    fn secret(&self, name: &str, value: &str) {
-        let mut set = Command::new(env!("CARGO_BIN_EXE_jethro"))
-            .arg("--data")
-            .arg(self.root.join("data"))
-            .args(["secret", "set", name])
-            .env_clear()
-            .env("HOME", self.root.join("home"))
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
+    fn last_checked(&self, at: &str) {
+        Connection::open(self.path("data/jethro.db"))
+            .unwrap()
+            .execute("UPDATE settings SET checked_at = ?1", [at])
             .unwrap();
-        std::io::Write::write_all(&mut set.stdin.take().unwrap(), value.as_bytes()).unwrap();
-        assert!(set.wait().unwrap().success());
     }
 
-    fn declare(&self, name: &str, effect: &str, script: &str) {
-        let jobs = self.root.join("jobs");
-        let path = jobs.join("bin").join(name);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let toml = jobs.join("jethro.toml");
-        let text = std::fs::read_to_string(&toml).unwrap()
-            + &format!(
-                "\n[commands.{name}]\nrun = \"bin/{name}\"\nsummary = \"Use the token.\"\neffect = \"{effect}\"\nsecrets = {{ TOKEN = \"feed-token\" }}\n"
-            );
-        std::fs::write(&toml, text).unwrap();
-    }
-
-    fn read(&self, path: &str) -> String {
-        std::fs::read_to_string(path).unwrap_or_else(|_| panic!("{path} is missing"))
-    }
-}
-
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
+    fn wait_for(&self, name: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.path(name).exists() {
+            assert!(Instant::now() < deadline, "{name} never appeared");
+            thread::sleep(Duration::from_millis(50));
         }
     }
 }
 
-fn agent_run(world: &World) -> (Value, String) {
-    let run = world.ok(&["run", "weekly-brief", "--wait"]);
-    let folder = run["folder"].as_str().unwrap().to_string();
-    assert_eq!(run["status"], "ok", "{run}");
-    assert_eq!(run["summary"], "Wrote the brief");
-    assert_eq!(run["outputs"][0], format!("{folder}/brief.md"));
-    assert_eq!(run["usage"]["input_tokens"], 7);
-    assert_eq!(run["live"], false);
-    let mcp = world.read(&format!("{folder}/mcp.txt"));
-    assert!(mcp.contains("Lanternfish 2.0 released"), "{mcp}");
-    let stdin = world.read(&format!("{folder}/stdin.txt"));
-    assert!(stdin.contains("# Weekly brief"));
+fn names(folder: &Path) -> usize {
+    std::fs::read_dir(folder).map_or(0, Iterator::count)
+}
+
+#[test]
+fn writes_checks_fixes_and_publishes_a_brief() {
+    let bench = Bench::new();
+    bench.program("home/.local/bin/claude", WRITER);
+    bench.ok(&["install", "jobs/jobs.toml"]);
+    let shown = bench.ok(&["run", "weekly-brief"]);
     assert!(
-        stdin.contains("posts.json in your working folder"),
-        "{stdin}"
+        shown
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("Published archive/"),
+        "{shown}"
     );
-    let shown = world.ok(&["show", "weekly-brief", "--prompt"]);
-    assert_eq!(shown["prompt"].as_str().unwrap(), stdin);
-    (run, world.read(&format!("{folder}/args.txt")))
-}
+    assert_eq!(names(&bench.path("home/jobs/archive")), 1);
 
-#[test]
-fn a_claude_job_runs_through_its_tools() {
-    let world = World::new();
-    let (_, args) = agent_run(&world);
-    let data = world.root.join("data").display().to_string();
-    assert!(args.contains("dontAsk"));
-    assert!(args.contains("\"failIfUnavailable\":true"));
-    assert!(args.contains(&format!(
-        "\"denyRead\":[\"{}\",\"{data}\"]",
-        world.root.join("home").display()
-    )));
-    assert!(args.contains("mcp__jethro"));
-}
-
-#[test]
-fn a_codex_job_runs_through_its_tools() {
-    let world = World::new();
-    let header = world.root.join("jobs/news/weekly-brief/AUTOMATION.md");
-    let text = std::fs::read_to_string(&header)
-        .unwrap()
-        .replace("app: claude", "app: codex");
-    std::fs::write(&header, text).unwrap();
-    let (run, args) = agent_run(&world);
-    assert_eq!(run["app"], "codex");
-    let data = world.root.join("data").display().to_string();
-    assert!(args.contains("--ignore-user-config"));
-    assert!(args.contains(&format!("\"{data}\"=\"deny\"")), "{args}");
-    assert!(args.contains("mcp_servers.jethro.default_tools_approval_mode=\"approve\""));
-}
-
-#[test]
-fn a_script_job_that_needs_no_evidence_is_ok_when_it_succeeds() {
-    let world = World::new();
-    let run = world.ok(&["run", "claude-window", "--wait"]);
-    assert_eq!(run["status"], "ok", "{run}");
-    assert_eq!(run["summary"], "`jethro ping claude` finished");
-    assert_eq!(run["usage"]["input_tokens"], 3);
-}
-
-#[test]
-fn a_script_that_is_a_declared_command_gets_its_secrets() {
-    let world = World::new();
-    let jobs = world.root.join("jobs");
-    world.declare(
-        "token",
-        "read",
-        "#!/bin/sh\nprintf '%s' \"$TOKEN\" > \"$JETHRO_RUN/token.txt\"\n",
-    );
-    std::fs::create_dir_all(jobs.join("upkeep/token")).unwrap();
-    std::fs::write(
-        jobs.join("upkeep/token/AUTOMATION.md"),
-        "---\nid: token\napp: script\nrun: bin/token\nschedule: daily 03:00\nlate_after: 1h\ndone_when: it ran\nevidence: none\napproval: none\n---\n# Token\n",
-    )
-    .unwrap();
-    let missing = world.ok(&["run", "token", "--wait"]);
-    assert_eq!(missing["status"], "failed", "{missing}");
+    let calls = bench.read("home/calls");
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[0].contains("--resume") && calls[1].contains("--resume talk-1"));
     assert!(
-        missing["summary"].as_str().unwrap().contains("feed-token"),
-        "{missing}"
+        bench
+            .read("home/prompt")
+            .starts_with("`problems.txt` lists")
     );
-    world.secret("feed-token", "s3cret");
-    let run = world.ok(&["run", "token", "--wait"]);
-    assert_eq!(run["status"], "ok", "{run}");
-    let folder = run["folder"].as_str().unwrap();
-    assert_eq!(world.read(&format!("{folder}/token.txt")), "s3cret");
+    let env = bench.read("home/agent-env");
+    assert!(env.contains("HOME=") && !env.contains("hunter2") && !env.contains("JETHRO_"));
+
+    let history = bench.ok(&["history", "weekly-brief"]);
+    assert!(
+        history.contains("claude-made-up: 2,000 tokens in, 40 out"),
+        "{history}"
+    );
+    assert!(history.contains("  ok in "), "{history}");
+    assert!(bench.ok(&["status"]).contains("Published archive/"));
 }
 
 #[test]
-fn a_person_calls_a_declared_command_with_its_secrets() {
-    let world = World::new();
-    world.declare(
-        "mailbox",
-        "change",
-        "#!/bin/sh\nprintf '%s %s in %s' \"$TOKEN\" \"$*\" \"$(pwd)\"\n",
+fn runs_each_due_job_once_in_order_and_reports_failures() {
+    let bench = Bench::installed(
+        r#"
+on_failure = "bin/alert"
+[second]
+schedule = "every 60m"
+run = "echo second >> order; echo broke >&2; exit 3"
+[first]
+schedule = "every 1440m"
+run = "echo first >> order; echo fine"
+"#,
     );
-    world.declare("send", "contact", "#!/bin/sh\necho sent\n");
-    world.secret("feed-token", "s3cret");
-    let called = world.ok(&["call", "mailbox", "draft", "3", "--body-file", "body.md"]);
-    let jobs = world.root.join("jobs");
-    assert_eq!(called["exit_code"], 0, "{called}");
+    bench.ok(&["tick"]);
+    assert_eq!(bench.read("home/jobs/order"), "");
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    bench.ok(&["tick"]);
+    assert_eq!(bench.read("home/jobs/order"), "first\nsecond\n");
+    assert_eq!(bench.read("home/jobs/failures.txt"), "second: broke\n");
+    let history = bench.ok(&["history", "second"]);
+    assert!(history.contains("  failed in ") && history.contains("broke"));
+}
+
+#[test]
+fn a_run_that_was_cut_off_counts_as_failed() {
+    let bench = Bench::installed(
+        "on_failure = \"bin/alert\"\n[slow]\nschedule = \"every 60m\"\nrun = \"touch started; sleep 60; touch finished\"\n",
+    );
+    bench.last_checked("2026-01-05T00:00:00Z");
+    let mut tick = bench.start(&["tick"]);
+    bench.wait_for("home/jobs/started");
+    assert!(bench.ok(&["status"]).contains("running"));
+    assert!(bench.fails(&["run", "slow"]).contains("A job is running"));
+    let stopped = Command::new("kill").arg(tick.id().to_string()).status();
+    assert!(stopped.unwrap().success());
+    tick.wait().unwrap();
+    bench.ok(&["tick"]);
     assert_eq!(
-        called["stdout"],
-        format!("s3cret draft 3 --body-file body.md in {}", jobs.display())
+        bench.read("home/jobs/failures.txt"),
+        "slow: Cut off before it finished\n"
     );
-    let chosen = world.ok(&["call", "--folder", &jobs.display().to_string(), "mailbox"]);
-    assert_eq!(chosen["exit_code"], 0, "{chosen}");
-    for (args, refusal) in [
-        (&["call", "send", "now"][..], "only from an ask"),
-        (&["call", "nothing"][..], "declares a command nothing"),
-        (
-            &["call", "--folder", "/", "mailbox"][..],
-            "isn't a registered jobs folder",
-        ),
-    ] {
-        let output = world.jethro(args);
-        assert_eq!(output.status.code(), Some(1), "{args:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(refusal), "{stderr}");
+    assert!(!bench.path("home/jobs/finished").exists());
+}
+
+#[test]
+fn uninstall_ends_the_running_job_and_stops_the_schedule() {
+    let bench = Bench::installed(
+        "on_failure = \"bin/alert\"\n[slow]\nschedule = \"every 60m\"\nrun = \"touch started; sleep 60\"\n",
+    );
+    bench.last_checked("2026-01-05T00:00:00Z");
+    let mut tick = bench.start(&["tick"]);
+    bench.wait_for("home/jobs/started");
+    bench.ok(&["uninstall"]);
+    tick.wait().unwrap();
+    let status = bench.ok(&["status"]);
+    assert!(status.starts_with("The schedule is off"), "{status}");
+    assert!(status.contains("Cut off before it finished"), "{status}");
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    assert_eq!(names(&bench.path("data/runs/slow")), 1);
+    assert_eq!(bench.read("home/jobs/failures.txt"), "");
+}
+
+#[test]
+fn a_mistake_in_the_jobs_stops_all_of_them() {
+    let good = "[good]\nschedule = \"every 60m\"\nrun = \"touch ran\"\n";
+    let bench = Bench::installed(good);
+    bench.write(
+        "home/jobs/jobs.toml",
+        &format!("{good}[bad]\nschedule = \"Mun 05:00\"\nrun = \"true\"\n"),
+    );
+    bench.last_checked("2026-01-05T00:00:00Z");
+    assert!(bench.fails(&["tick"]).contains("[bad]"));
+    assert!(bench.fails(&["status"]).contains("[bad]"));
+    assert!(
+        bench
+            .fails(&["install", "jobs/jobs.toml"])
+            .contains("[bad]")
+    );
+    assert!(!bench.path("home/jobs/ran").exists());
+    bench.write("home/jobs/jobs.toml", good);
+    bench.ok(&["tick"]);
+    assert!(bench.path("home/jobs/ran").exists());
+}
+
+#[test]
+fn installing_again_replaces_the_schedule() {
+    let bench = Bench::new();
+    bench.write("home/crontab", "0 1 * * * mine\n");
+    bench.ok(&["install", "jobs/jobs.toml"]);
+    bench.ok(&["install", "jobs/jobs.toml", "--every", "15m"]);
+    if cfg!(target_os = "macos") {
+        assert!(bench.read("home/loaded").contains("<integer>900</integer>"));
+    } else {
+        let crontab = bench.read("home/crontab");
+        let lines: Vec<&str> = crontab.lines().collect();
+        assert_eq!(lines.len(), 2, "{crontab}");
+        assert_eq!(lines[0], "0 1 * * * mine");
+        assert!(lines[1].starts_with("*/15 * * * * "));
     }
+    bench.ok(&["uninstall"]);
+    assert!(!bench.path("home/loaded").exists());
+    assert_eq!(bench.read("home/crontab"), "0 1 * * * mine\n");
+}
+
+#[test]
+fn agents_never_get_the_home_or_data_folder() {
+    let bench = Bench::new();
+    bench.write("home/jobs.toml", "");
+    assert!(
+        bench
+            .fails(&["install", "jobs.toml"])
+            .contains("home folder")
+    );
+    assert!(bench.fails(&["status"]).contains("No jobs are installed"));
+
+    bench.program("home/.local/bin/claude", WRITER);
+    for path in ["$HOME", "$HOME/../data"] {
+        let run = format!("echo hi | jethro agent claude --read {path}");
+        bench.write(
+            "home/jobs/jobs.toml",
+            &format!("[nosy]\nschedule = \"every 60m\"\nrun = \"{run}\"\n"),
+        );
+        bench.ok(&["install", "jobs/jobs.toml"]);
+        assert!(
+            bench
+                .fails(&["run", "nosy"])
+                .contains("An agent can't read")
+        );
+    }
+    assert_eq!(bench.read("home/calls"), "");
+}
+
+#[test]
+fn an_agent_says_why_it_failed_and_works_only_inside_a_job() {
+    let bench = Bench::installed(
+        "[brief]\nschedule = \"every 60m\"\nrun = \"echo hello | jethro agent codex\"\n",
+    );
+    assert!(bench.fails(&["agent", "codex"]).contains("inside a job"));
+    assert!(
+        bench
+            .fails(&["run", "brief"])
+            .contains("Codex isn't installed")
+    );
+    bench.program(
+        "home/.local/bin/codex",
+        "#!/bin/sh\necho '{\"type\":\"turn.failed\",\"error\":{\"message\":\"You have hit your usage limit. Try again at 4:05 PM.\"}}'\nexit 1\n",
+    );
+    let error = bench.fails(&["run", "brief"]);
+    assert_eq!(
+        error.trim_end(),
+        "brief failed: Codex hit its usage limit, which resets 4:05 PM."
+    );
 }

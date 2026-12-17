@@ -12,7 +12,7 @@ const DAYS: [(&str, Weekday); 7] = [
 ];
 const WEEKS: [&str; 4] = ["first", "second", "third", "fourth"];
 const SEARCH_DAYS: i64 = 62;
-const SHORTEST_INTERVAL: i64 = 30;
+const MAX_INTERVAL: i64 = 60 * 24 * 365;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Schedule {
@@ -21,19 +21,18 @@ pub enum Schedule {
         days: Vec<Weekday>,
         week: Option<u32>,
         times: Vec<NaiveTime>,
-        zone: Tz,
     },
 }
 
-pub fn epoch() -> DateTime<Utc> {
+fn epoch() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
 }
 
 impl Schedule {
-    pub fn parse(text: &str, default_zone: Tz) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         let wrong = || {
             format!(
-                "schedule `{text}` isn't in the form `Mon, Thu 01:00`, `daily 08:00, 20:00`, `first Sun 01:45 Europe/London` or `every 305m`"
+                "schedule `{text}` isn't in the form `Mon, Thu 01:00`, `daily 08:00, 20:00`, `first Sun 01:45` or `every 305m`"
             )
         };
         if let Some(rest) = text.strip_prefix("every ") {
@@ -41,20 +40,12 @@ impl Schedule {
                 .strip_suffix('m')
                 .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|digits| digits.parse().ok())
+                .filter(|minutes| (1..=MAX_INTERVAL).contains(minutes))
                 .ok_or_else(wrong)?;
-            if minutes < SHORTEST_INTERVAL {
-                return Err(format!(
-                    "`{text}` is more often than every {SHORTEST_INTERVAL} minutes"
-                ));
-            }
             return Ok(Self::Every(Duration::minutes(minutes)));
         }
-        let (days, rest) = days_part(text).ok_or_else(wrong)?;
+        let (days, clock) = days_part(text).ok_or_else(wrong)?;
         let (days, week) = days.map_err(|_| wrong())?;
-        let (clock, zone) = match rest.rsplit_once(' ') {
-            Some((clock, zone)) if !zone.contains(':') => (clock, Some(zone)),
-            _ => (rest, None),
-        };
         let mut times = Vec::new();
         for item in clock.split(", ") {
             times.push(time(item).ok_or_else(|| {
@@ -67,27 +58,16 @@ impl Schedule {
         }
         times.sort();
         times.dedup();
-        let zone = match zone {
-            Some(name) => name
-                .parse::<Tz>()
-                .map_err(|_| format!("unknown time zone `{name}` in `{text}`"))?,
-            None => default_zone,
-        };
-        Ok(Self::Clock {
-            days,
-            week,
-            times,
-            zone,
-        })
+        Ok(Self::Clock { days, week, times })
     }
 
-    pub fn last_due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn last_due(&self, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
         match self {
             Self::Every(interval) => Some(every_floor(now, *interval)),
-            Self::Clock { zone, .. } => {
-                let today = now.with_timezone(zone).date_naive();
+            Self::Clock { .. } => {
+                let today = now.with_timezone(&zone).date_naive();
                 (0..SEARCH_DAYS).find_map(|back| {
-                    self.occasions(today - Duration::days(back))
+                    self.occasions(today - Duration::days(back), zone)
                         .into_iter()
                         .filter(|at| *at <= now)
                         .max()
@@ -96,13 +76,13 @@ impl Schedule {
         }
     }
 
-    pub fn next_due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn next_due(&self, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
         match self {
             Self::Every(interval) => Some(every_floor(now, *interval) + *interval),
-            Self::Clock { zone, .. } => {
-                let today = now.with_timezone(zone).date_naive();
+            Self::Clock { .. } => {
+                let today = now.with_timezone(&zone).date_naive();
                 (0..SEARCH_DAYS).find_map(|ahead| {
-                    self.occasions(today + Duration::days(ahead))
+                    self.occasions(today + Duration::days(ahead), zone)
                         .into_iter()
                         .filter(|at| *at > now)
                         .min()
@@ -111,14 +91,8 @@ impl Schedule {
         }
     }
 
-    fn occasions(&self, date: NaiveDate) -> Vec<DateTime<Utc>> {
-        let Self::Clock {
-            days,
-            week,
-            times,
-            zone,
-        } = self
-        else {
+    fn occasions(&self, date: NaiveDate, zone: Tz) -> Vec<DateTime<Utc>> {
+        let Self::Clock { days, week, times } = self else {
             return Vec::new();
         };
         let in_week = week.is_none_or(|week| (date.day() - 1) / 7 + 1 == week);
@@ -127,7 +101,7 @@ impl Schedule {
         }
         times
             .iter()
-            .map(|time| wall_clock(*zone, date.and_time(*time)))
+            .map(|time| wall_clock(zone, date.and_time(*time)))
             .collect()
     }
 }
@@ -213,11 +187,11 @@ mod tests {
     }
 
     fn due(schedule: &str, now: &str) -> (DateTime<Utc>, DateTime<Utc>) {
-        let schedule = Schedule::parse(schedule, Chicago).unwrap();
+        let schedule = Schedule::parse(schedule).unwrap();
         let now = at(now);
         (
-            schedule.last_due(now).unwrap(),
-            schedule.next_due(now).unwrap(),
+            schedule.last_due(now, Chicago).unwrap(),
+            schedule.next_due(now, Chicago).unwrap(),
         )
     }
 
@@ -284,12 +258,6 @@ mod tests {
                 "2026-01-01T05:05:00Z",
                 "2026-01-01T10:10:00Z",
             ),
-            (
-                "daily 06:00 Europe/London",
-                "2026-12-07T08:00:00-06:00",
-                "2026-12-07T06:00:00Z",
-                "2026-12-08T06:00:00Z",
-            ),
         ];
         for (schedule, now, last, next) in cases {
             assert_eq!(
@@ -303,29 +271,25 @@ mod tests {
     #[test]
     fn rejects_schedules_outside_the_form() {
         for text in [
-            "every 29m",
+            "every 0m",
             "Mon 9:00",
             "fifth Mon 01:00",
             "daily 25:00",
             "Mon,Thu 01:00",
             "Mun 01:00",
             "weekly 01:00",
-            "Mon 01:00 Mars/Olympus",
+            "Mon 01:00 Europe/London",
             "every m",
             "",
         ] {
-            assert!(Schedule::parse(text, Chicago).is_err(), "{text}");
+            assert!(Schedule::parse(text).is_err(), "{text}");
         }
     }
 
     #[test]
     fn names_what_is_wrong() {
         assert_eq!(
-            Schedule::parse("every 29m", Chicago).unwrap_err(),
-            "`every 29m` is more often than every 30 minutes"
-        );
-        assert_eq!(
-            Schedule::parse("daily 25:00", Chicago).unwrap_err(),
+            Schedule::parse("daily 25:00").unwrap_err(),
             "unknown time `25:00` in `daily 25:00`"
         );
     }

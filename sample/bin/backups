@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "The newest backup is from last night."
