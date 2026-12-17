@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
 
+use crate::error::Error;
+
 mod claude;
 mod codex;
 
@@ -35,6 +37,7 @@ pub struct Reply {
     pub conversation: Option<String>,
     pub model: Option<String>,
     pub input_tokens: i64,
+    pub cached_tokens: i64,
     pub output_tokens: i64,
     pub complaint: Option<String>,
 }
@@ -68,26 +71,26 @@ impl App {
         }
     }
 
-    pub fn explain(self, complaint: &str) -> String {
+    pub fn explain(self, complaint: &str) -> Error {
         let title = self.title();
         let lower = complaint.to_lowercase();
         let says = |signs: &[&str]| signs.iter().any(|sign| lower.contains(sign));
         if says(&LIMIT_SIGNS) {
-            return match reset(complaint) {
+            return Error::UsageLimit(match reset(complaint) {
                 Some(when) => format!("{title} hit its usage limit, which resets {when}."),
                 None => format!("{title} hit its usage limit."),
-            };
+            });
         }
         if says(&SIGNED_OUT_SIGNS) {
             let sign_in = match self {
                 Self::Claude => claude::SIGN_IN,
                 Self::Codex => codex::SIGN_IN,
             };
-            return format!("{title} is signed out. Run `{sign_in}`.");
+            return Error::failed(format!("{title} is signed out. Run `{sign_in}`."));
         }
         let words: Vec<&str> = complaint.split_whitespace().collect();
         let short: String = words.join(" ").chars().take(300).collect();
-        format!("{title} failed: {short}")
+        Error::failed(format!("{title} failed: {short}"))
     }
 }
 
@@ -153,21 +156,22 @@ mod tests {
 
     #[test]
     fn explains_limits_and_lost_sign_ins() {
+        let limit = |text: &str| Error::UsageLimit(text.to_string());
         assert_eq!(
             App::Claude.explain("You've hit your limit · resets 3am (America/Chicago)"),
-            "Claude Code hit its usage limit, which resets 3am (America/Chicago)."
+            limit("Claude Code hit its usage limit, which resets 3am (America/Chicago).")
         );
         assert_eq!(
             App::Codex.explain("Usage limit reached. Try again at 4:05 PM."),
-            "Codex hit its usage limit, which resets 4:05 PM."
+            limit("Codex hit its usage limit, which resets 4:05 PM.")
         );
         assert_eq!(
             App::Codex.explain("Error: Not logged in"),
-            "Codex is signed out. Run `codex login`."
+            Error::failed("Codex is signed out. Run `codex login`.")
         );
         assert_eq!(
             App::Claude.explain("no such\nmodel"),
-            "Claude Code failed: no such model"
+            Error::failed("Claude Code failed: no such model")
         );
     }
 }

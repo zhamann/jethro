@@ -78,9 +78,8 @@ pub fn read(transcript: &str) -> Reply {
             Some("result") => {
                 let usage = |key: &str| event["usage"][key].as_i64().unwrap_or(0);
                 reply.conversation = text("session_id");
-                reply.input_tokens = usage("input_tokens")
-                    + usage("cache_creation_input_tokens")
-                    + usage("cache_read_input_tokens");
+                reply.input_tokens = usage("input_tokens") + usage("cache_creation_input_tokens");
+                reply.cached_tokens = usage("cache_read_input_tokens");
                 reply.output_tokens = usage("output_tokens");
                 if event["is_error"] == false {
                     reply.answer = text("result");
@@ -153,7 +152,8 @@ mod tests {
                 answer: Some("Done".to_string()),
                 conversation: Some("abc".to_string()),
                 model: Some("claude-opus-5-5".to_string()),
-                input_tokens: 432,
+                input_tokens: 32,
+                cached_tokens: 400,
                 output_tokens: 5,
                 complaint: None,
             }

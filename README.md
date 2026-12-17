@@ -23,7 +23,9 @@ cargo install --git https://github.com/zhamann/jethro
 Make a folder for your jobs, and list them in `jobs.toml`:
 
 ```toml
-on_failure = "bin/alert"
+on_failure = "bin/alert"   # told when a job fails or this file breaks
+limit = "2h"               # so a stuck job can't hold up the rest
+keep = "90d"               # then a run's files and logs are deleted
 
 [weekly-brief]
 schedule = "Mon 05:00"
@@ -47,6 +49,7 @@ jethro install ~/jobs/jobs.toml   # checks for due jobs every five minutes
 jethro run weekly-brief           # run it now, in your terminal
 jethro status                     # last results and next runs
 jethro history weekly-brief       # each run's result, time, tokens, files and log
+jethro usage                      # tokens each job used this week
 ```
 
 [sample/](sample) is a complete made-up jobs folder, with a script that checks the agent's work and sends it back to fix what's wrong. [docs/spec.md](docs/spec.md) describes everything Jethro does.

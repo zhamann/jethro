@@ -3,21 +3,56 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
+use crate::cleanup;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::jobs::{Job, Jobs};
 use crate::lock::Lock;
 use crate::process::{self, Ended, Spec};
-use crate::store::{Finished, Outcome, Run, Started, Store};
+use crate::store::{Finished, Outcome, Run, Settings, Started, Store};
 use crate::time;
 
 const GRACE: Duration = Duration::from_secs(10);
+const ALERT_LIMIT: Duration = Duration::from_secs(10 * 60);
 const SUMMARY: usize = 500;
+const JOBS_FILE: &str = "jobs.toml";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
     Terminal,
     Log,
+}
+
+struct Script<'a> {
+    folder: &'a Path,
+    command: &'a str,
+    job: &'a str,
+    run: Option<&'a Path>,
+    log: &'a Path,
+    limit: Option<Duration>,
+    stdin: String,
+    shown: Shown,
+}
+
+impl Script<'_> {
+    fn run(self, context: &Context) -> Result<Ended> {
+        let mut env = context.small_environment();
+        env.insert("JETHRO_JOB".to_string(), self.job.to_string());
+        if let Some(run) = self.run {
+            env.insert("JETHRO_RUN".to_string(), run.display().to_string());
+        }
+        process::run(&Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".to_string(), self.command.to_string()],
+            cwd: self.folder.to_path_buf(),
+            env,
+            stdin: self.stdin,
+            log: self.log.to_path_buf(),
+            echo: self.shown == Shown::Terminal,
+            limit: self.limit,
+            grace: GRACE,
+        })
+    }
 }
 
 pub fn tick(context: &Context) -> Result<()> {
@@ -29,11 +64,23 @@ pub fn tick(context: &Context) -> Result<()> {
     if !settings.is_on {
         return Ok(());
     }
-    let jobs = Jobs::load(&settings.jobs_file)?;
+    let jobs = match Jobs::load(&settings.jobs_file) {
+        Ok(jobs) => jobs,
+        Err(error) => {
+            if store.jobs_file_just_broke()? {
+                alert_broken(context, &settings, &error);
+            }
+            return Err(error);
+        }
+    };
+    store.jobs_file_works(jobs.on_failure.as_deref())?;
     for (run, started, finished) in close_unfinished(context, &store)? {
         if run.due.is_some() {
-            alert(context, &jobs, &run.job, &started, &finished)?;
+            alert(context, &jobs, &run.job, &started, &finished);
         }
+    }
+    if let Some(keep) = jobs.keep {
+        cleanup::delete_older_than(context, keep);
     }
     let now = context.now();
     let mut due: Vec<(DateTime<Utc>, String)> = jobs
@@ -53,7 +100,7 @@ pub fn tick(context: &Context) -> Result<()> {
         };
         store.finish(run.id, &finished)?;
         if finished.outcome == Outcome::Failed {
-            alert(context, &jobs, &run.job, &started, &finished)?;
+            alert(context, &jobs, &run.job, &started, &finished);
         }
     }
     Ok(())
@@ -107,7 +154,7 @@ pub fn close_unfinished(context: &Context, store: &Store) -> Result<Vec<(Run, St
 }
 
 fn begin(context: &Context, store: &Store, run: &Run) -> Result<Started> {
-    let runs = context.data.join("runs").join(&run.job);
+    let runs = context.runs().join(&run.job);
     let logs = context.logs().join(&run.job);
     std::fs::create_dir_all(&runs)?;
     std::fs::create_dir_all(&logs)?;
@@ -138,8 +185,17 @@ fn execute(
     started: &Started,
     shown: Shown,
 ) -> Option<Finished> {
-    let script = script(context, jobs, &job.name, &job.run, started, "", shown);
-    let ended = process::run(&script);
+    let ended = Script {
+        folder: &jobs.folder,
+        command: &job.run,
+        job: &job.name,
+        run: Some(&started.folder),
+        log: &started.log,
+        limit: job.limit.and_then(|limit| limit.to_std().ok()),
+        stdin: String::new(),
+        shown,
+    }
+    .run(context);
     let last = last_line(&started.log);
     let (outcome, summary) = match ended {
         Ok(Ended::Stopped) => return None,
@@ -149,6 +205,13 @@ fn execute(
             last.unwrap_or_else(|| format!("Exited with code {code}")),
         ),
         Ok(Ended::Killed(signal)) => (Outcome::Failed, format!("Killed by signal {signal}")),
+        Ok(Ended::OutOfTime) => (
+            Outcome::Failed,
+            format!(
+                "Stopped at its time limit of {}",
+                time::length(job.limit.unwrap_or_default())
+            ),
+        ),
         Err(error) => (Outcome::Failed, error.to_string()),
     };
     Some(Finished {
@@ -158,54 +221,50 @@ fn execute(
     })
 }
 
-fn alert(
-    context: &Context,
-    jobs: &Jobs,
-    job: &str,
-    started: &Started,
-    finished: &Finished,
-) -> Result<()> {
-    let Some(command) = &jobs.on_failure else {
-        return Ok(());
-    };
-    let summary = format!("{}\n", finished.summary);
-    let script = script(context, jobs, job, command, started, &summary, Shown::Log);
-    match process::run(&script)? {
-        Ended::Exited(0) | Ended::Stopped => Ok(()),
-        Ended::Exited(_) | Ended::Killed(_) => {
-            eprintln!(
-                "`on_failure` failed for {job}. See {}.",
-                script.log.display()
-            );
-            Ok(())
-        }
+fn alert(context: &Context, jobs: &Jobs, job: &str, started: &Started, finished: &Finished) {
+    if let Some(command) = &jobs.on_failure {
+        run_alert(
+            context,
+            Script {
+                folder: &jobs.folder,
+                command,
+                job,
+                run: Some(&started.folder),
+                log: &started.log,
+                limit: Some(ALERT_LIMIT),
+                stdin: format!("{}\n", finished.summary),
+                shown: Shown::Log,
+            },
+        );
     }
 }
 
-fn script(
-    context: &Context,
-    jobs: &Jobs,
-    job: &str,
-    command: &str,
-    started: &Started,
-    stdin: &str,
-    shown: Shown,
-) -> Spec {
-    let mut env = context.small_environment();
-    env.insert("JETHRO_JOB".to_string(), job.to_string());
-    env.insert(
-        "JETHRO_RUN".to_string(),
-        started.folder.display().to_string(),
-    );
-    Spec {
-        program: "/bin/sh".into(),
-        args: vec!["-c".to_string(), command.to_string()],
-        cwd: jobs.folder.clone(),
-        env,
-        stdin: stdin.to_string(),
-        log: started.log.clone(),
-        echo: shown == Shown::Terminal,
-        grace: GRACE,
+fn alert_broken(context: &Context, settings: &Settings, error: &Error) {
+    if let Some(command) = &settings.on_failure {
+        run_alert(
+            context,
+            Script {
+                folder: settings.jobs_file.parent().unwrap_or(Path::new("/")),
+                command,
+                job: JOBS_FILE,
+                run: None,
+                log: &context.logs().join("tick.log"),
+                limit: Some(ALERT_LIMIT),
+                stdin: format!("No jobs will run until this is fixed. {error}\n"),
+                shown: Shown::Log,
+            },
+        );
+    }
+}
+
+fn run_alert(context: &Context, script: Script) {
+    let (job, log) = (script.job, script.log);
+    match script.run(context) {
+        Ok(Ended::Exited(0) | Ended::Stopped) => {}
+        Ok(Ended::Exited(_) | Ended::Killed(_) | Ended::OutOfTime) => {
+            eprintln!("`on_failure` failed for {job}. See {}.", log.display());
+        }
+        Err(error) => eprintln!("`on_failure` failed for {job}: {error}"),
     }
 }
 

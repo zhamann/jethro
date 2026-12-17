@@ -22,6 +22,7 @@ pub struct Spec {
     pub stdin: String,
     pub log: PathBuf,
     pub echo: bool,
+    pub limit: Option<Duration>,
     pub grace: Duration,
 }
 
@@ -30,6 +31,7 @@ pub enum Ended {
     Exited(i32),
     Killed(i32),
     Stopped,
+    OutOfTime,
 }
 
 impl From<ExitStatus> for Ended {
@@ -82,6 +84,7 @@ pub fn run(spec: &Spec) -> Result<Ended> {
             let _ = stdin.write_all(text.as_bytes());
         });
     }
+    let began = Instant::now();
     loop {
         let status = child.try_wait()?;
         if let Some(file) = &mut shown {
@@ -94,6 +97,10 @@ pub fn run(spec: &Spec) -> Result<Ended> {
         if STOP.load(Ordering::Relaxed) {
             end_group(&mut child, spec.grace);
             return Ok(Ended::Stopped);
+        }
+        if spec.limit.is_some_and(|limit| began.elapsed() > limit) {
+            end_group(&mut child, spec.grace);
+            return Ok(Ended::OutOfTime);
         }
         thread::sleep(POLL);
     }
@@ -149,6 +156,7 @@ mod tests {
             stdin: "from stdin".to_string(),
             log: dir.join("log"),
             echo: false,
+            limit: None,
             grace: Duration::from_secs(5),
         }
     }
@@ -170,6 +178,20 @@ mod tests {
         let script = "(sleep 1; touch late) & echo started";
         assert_eq!(run(&shell(dir.path(), script)).unwrap(), Ended::Exited(0));
         thread::sleep(Duration::from_secs(2));
+        assert!(!dir.path().join("late").exists());
+    }
+
+    #[test]
+    fn ends_everything_once_the_limit_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = Spec {
+            limit: Some(Duration::from_secs(1)),
+            ..shell(dir.path(), "(sleep 3; touch late) & sleep 60")
+        };
+        let began = Instant::now();
+        assert_eq!(run(&spec).unwrap(), Ended::OutOfTime);
+        assert!(began.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_secs(3));
         assert!(!dir.path().join("late").exists());
     }
 }

@@ -4,6 +4,7 @@ use std::fmt;
 pub enum Error {
     Usage(String),
     Failed(String),
+    UsageLimit(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -21,6 +22,7 @@ impl Error {
         match self {
             Self::Usage(_) => 2,
             Self::Failed(_) => 1,
+            Self::UsageLimit(_) => 3,
         }
     }
 }
@@ -28,7 +30,9 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(message) | Self::Failed(message) => f.write_str(message),
+            Self::Usage(message) | Self::Failed(message) | Self::UsageLimit(message) => {
+                f.write_str(message)
+            }
         }
     }
 }

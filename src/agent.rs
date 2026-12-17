@@ -89,6 +89,7 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
         stdin: prompt,
         log: transcript.clone(),
         echo: false,
+        limit: None,
         grace: GRACE,
     })?;
     let mut reply = call.app.read(&process::tail(&transcript, usize::MAX));
@@ -103,7 +104,7 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
             let complaint = reply
                 .complaint
                 .unwrap_or_else(|| process::tail(&transcript, 2_000));
-            Err(Error::failed(call.app.explain(&complaint)))
+            Err(call.app.explain(&complaint))
         }
     }
 }

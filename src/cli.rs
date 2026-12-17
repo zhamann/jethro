@@ -56,6 +56,17 @@ enum Command {
         #[arg(help = "The job's name in jobs.toml")]
         name: String,
     },
+    #[command(about = "Show the tokens each job's agents used")]
+    Usage {
+        #[arg(
+            long,
+            value_name = "N",
+            default_value = "7",
+            value_parser = clap::value_parser!(u32).range(1..=3650),
+            help = "How many days back to count"
+        )]
+        days: u32,
+    },
     #[command(about = "Start a sandboxed agent from a job's script and print its answer")]
     Agent(agent::Call),
     #[command(hide = true)]
@@ -90,6 +101,7 @@ impl Cli {
             Command::Run { name } => runner::run(context, name).map(|()| String::new()),
             Command::Status => report::status(context),
             Command::History { name } => report::history(context, name),
+            Command::Usage { days } => report::usage(context, *days),
             Command::Agent(call) => agent::call(context, call),
             Command::Tick => runner::tick(context).map(|()| String::new()),
         }

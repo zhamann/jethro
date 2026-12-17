@@ -25,7 +25,7 @@ The repository is public. A real user's jobs, database, runs, logs, settings and
 - Read settings (`--data`, the environment, the clock) only in `main`. Everything below takes them from `Context`.
 - Everything that knows how to start Claude Code or Codex lives in one module per app, behind one interface. Nothing else names an app's flags.
 - After changing how an app is started, check its sandbox with the real app by hand: what it can read, write and reach, with each tool it has and not only the shell.
-- Commands print for people. An error is one readable sentence on stderr, with exit code 1, or 2 for a usage error.
+- Commands print for people. An error is one readable sentence on stderr, with exit code 1, 2 for a usage error, or 3 when an agent hits its app's usage limit.
 
 ## Tests
 
