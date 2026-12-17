@@ -15,7 +15,7 @@ The name is Jethro's advice to Moses in Exodus 18:22: "Let them judge the people
 You need [Rust](https://rustup.rs), and [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex) installed and signed in. Jethro starts them under your own sign-in, so it needs no API key.
 
 ```sh
-cargo install --git https://github.com/zhamann/jethro
+cargo install jethro
 ```
 
 ## A first job
