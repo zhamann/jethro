@@ -6,32 +6,46 @@ use std::path::Path;
 use crate::error::Result;
 
 pub struct Lock {
-    _file: File,
+    file: File,
 }
 
 impl Lock {
     pub fn take(path: &Path) -> Result<Option<Self>> {
-        let mut file = open(path)?;
-        if !try_lock(&file) {
+        let Ok(mut lock) = Self::try_on(open(path)?) else {
             return Ok(None);
-        }
-        file.set_len(0)?;
-        file.rewind()?;
-        write!(file, "{}", std::process::id())?;
-        Ok(Some(Self { _file: file }))
+        };
+        lock.file.set_len(0)?;
+        lock.file.rewind()?;
+        write!(lock.file, "{}", std::process::id())?;
+        Ok(Some(lock))
     }
 
     pub fn holder(path: &Path) -> Result<Option<libc::pid_t>> {
         if !path.exists() {
             return Ok(None);
         }
-        let mut file = open(path)?;
-        if try_lock(&file) {
+        let Err(mut file) = Self::try_on(open(path)?) else {
             return Ok(None);
-        }
+        };
         let mut pid = String::new();
         file.read_to_string(&mut pid)?;
         Ok(pid.trim().parse().ok())
+    }
+
+    fn try_on(file: File) -> std::result::Result<Self, File> {
+        // WARNING: flock is unsafe only because it is FFI; the descriptor is open for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            Ok(Self { file })
+        } else {
+            Err(file)
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // WARNING: closing isn't enough, since a child caught between fork and exec still holds a copy.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
@@ -42,11 +56,6 @@ fn open(path: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(path)?)
-}
-
-fn try_lock(file: &File) -> bool {
-    // WARNING: the lock lives exactly as long as this file handle stays open.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
 #[cfg(test)]
