@@ -40,6 +40,16 @@ impl Context {
         self.data.join("logs")
     }
 
+    pub fn exposed_by(&self, folder: &Path) -> Option<&'static str> {
+        [
+            (&self.home, "your whole home folder"),
+            (&self.data, "Jethro's data folder"),
+        ]
+        .into_iter()
+        .find(|(hidden, _)| hidden.starts_with(folder))
+        .map(|(_, name)| name)
+    }
+
     pub fn store(&self) -> Result<Store> {
         Store::open(&self.data.join("jethro.db"))
     }

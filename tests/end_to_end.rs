@@ -295,7 +295,7 @@ fn installing_again_replaces_the_schedule() {
 }
 
 #[test]
-fn refuses_jobs_that_would_show_agents_the_home_folder() {
+fn agents_never_get_the_home_or_data_folder() {
     let bench = Bench::new();
     bench.write("home/jobs.toml", "");
     assert!(
@@ -304,6 +304,22 @@ fn refuses_jobs_that_would_show_agents_the_home_folder() {
             .contains("home folder")
     );
     assert!(bench.fails(&["status"]).contains("No jobs are installed"));
+
+    bench.program("home/.local/bin/claude", WRITER);
+    for path in ["$HOME", "$HOME/../data"] {
+        let run = format!("echo hi | jethro agent claude --read {path}");
+        bench.write(
+            "home/jobs/jobs.toml",
+            &format!("[nosy]\nschedule = \"every 60m\"\nrun = \"{run}\"\n"),
+        );
+        bench.ok(&["install", "jobs/jobs.toml"]);
+        assert!(
+            bench
+                .fails(&["run", "nosy"])
+                .contains("An agent can't read")
+        );
+    }
+    assert_eq!(bench.read("home/calls"), "");
 }
 
 #[test]

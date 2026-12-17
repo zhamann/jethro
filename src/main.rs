@@ -45,7 +45,9 @@ fn answer() -> Result<String> {
 }
 
 fn context(data: Option<&Path>) -> Result<Context> {
-    let home = dirs::home_dir().ok_or_else(|| Error::failed("There's no home folder here."))?;
+    let home = dirs::home_dir()
+        .ok_or_else(|| Error::failed("There's no home folder here."))?
+        .canonicalize()?;
     let cwd = std::env::current_dir()?;
     let data = data
         .map(|data| cwd.join(data))

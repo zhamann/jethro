@@ -149,6 +149,12 @@ fn sandbox(
         let real = path
             .canonicalize()
             .map_err(|error| Error::usage(format!("Can't read {}: {error}.", path.display())))?;
+        if let Some(hidden) = context.exposed_by(&real) {
+            return Err(Error::usage(format!(
+                "An agent can't read {}, because it holds {hidden}.",
+                path.display()
+            )));
+        }
         readable.extend([path, real]);
     }
     readable.extend(
@@ -157,7 +163,7 @@ fn sandbox(
             .into_iter()
             .chain(INSTALLED_TOOLS.map(PathBuf::from))
             .chain(program_folders(program))
-            .filter(|dir| dir.is_dir() && !context.home.starts_with(dir)),
+            .filter(|dir| dir.is_dir() && context.exposed_by(dir).is_none()),
     );
     let mut unique: Vec<PathBuf> = Vec::new();
     for path in readable {

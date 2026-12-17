@@ -22,10 +22,9 @@ pub fn install(context: &Context, path: &Path, every_minutes: u32) -> Result<Str
         .canonicalize()
         .map_err(|error| Error::usage(format!("Can't read {}: {error}.", path.display())))?;
     let jobs = Jobs::load(&file)?;
-    let home = context.home.canonicalize()?;
-    if home.starts_with(&jobs.folder) {
+    if let Some(hidden) = context.exposed_by(&jobs.folder) {
         return Err(Error::failed(format!(
-            "Agents can read the folder that holds {}, and that folder holds your whole home folder. Move the file to a folder of its own.",
+            "Agents can read the folder that holds {}, and it holds {hidden} too. Move the file to a folder of its own.",
             file.display()
         )));
     }

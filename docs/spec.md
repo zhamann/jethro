@@ -93,7 +93,7 @@ bin/publish "$JETHRO_RUN/brief.md"
 The agent runs in the app's own sandbox, and doesn't start if the sandbox can't. Inside it, the agent:
 
 - can write only to the run's folder and the system's temporary folders;
-- can read only those, the folder that holds `jobs.toml`, the installed tools and what `--read` names, so keys belong outside all of them;
+- can read only those, the folder that holds `jobs.toml`, the installed tools and what `--read` names, so keys belong outside all of them. `--read` refuses a folder that holds your home folder or Jethro's data folder;
 - can search and read the web, but has no network in its shell;
 - gets none of the script's own variables.
 
