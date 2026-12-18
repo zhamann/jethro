@@ -1,6 +1,6 @@
 # Jethro
 
-Jethro is cron for AI agents. It runs your scripts on a schedule on a machine you control, gives them a safe way to call Claude Code or Codex, shows what each run cost, and tells you when one breaks.
+Jethro is cron for AI agents. It runs your scripts on a schedule on a machine you control, gives them a safe way to call Claude Code or Codex, shows the tokens each run used, and tells you when one breaks.
 
 A job is a script. Where it needs judgment, it calls `jethro agent`, which starts Claude Code or Codex in a sandbox, waits, and prints the answer. The script does the rest: fetching, checking, publishing. Nothing about how you work is built in, so a review, an approval or a retry is a few lines you write the way you like them.
 
@@ -67,6 +67,10 @@ Your script isn't sandboxed. Treat what an agent wrote as text to check or publi
 **Cloud scheduled tasks** run on the provider's machines, with only what you give them there. Jethro runs on a machine of yours, laptop or server, with the files, tools and sign-ins it keeps between runs.
 
 **GitHub Actions on a schedule**, with Claude's or Codex's action, runs a script and an agent on a fresh machine each time, and suits work that lives in one repository. Jethro's agent gets none of the script's variables, so it can't reach the keys the script uses to fetch and publish.
+
+## Author
+
+Built by [Zac Hamann](https://zhamann.com), with a [write-up](https://zhamann.com/projects/jethro/) of how it's built. Zac also makes [yehi](https://github.com/zhamann/yehi), which renders video from JSON on the GPU, [beka](https://github.com/zhamann/beka), which keeps household finances for an AI agent, and [manna](https://github.com/zhamann/manna), a self-hosted recipe app.
 
 ## License
 
