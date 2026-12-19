@@ -1,12 +1,10 @@
 # Jethro
 
-Jethro is cron for AI agents. It runs your scripts on a schedule on a machine you control, gives them a safe way to call Claude Code or Codex, shows the tokens each run used, and tells you when one breaks.
+Jethro is cron for AI agents. It runs your scripts on a schedule on a machine you control and lets them call Claude Code or Codex in a sandbox, under the sign-in you already have, so it needs no API key. It shows the tokens each run used and tells you when one breaks.
 
 A job is a script. Where it needs judgment, it calls `jethro agent`, which starts Claude Code or Codex in a sandbox, waits, and prints the answer. The script does the rest: fetching, checking, publishing. Nothing about how you work is built in, so a review, an approval or a retry is a few lines you write the way you like them.
 
 It's a command-line tool for macOS and Linux, written in Rust. Run it on your laptop for jobs that need what's on it, or on an always-on Mac or Linux server so jobs run while the laptop's shut.
-
-The name is Jethro's advice to Moses in Exodus 18:22: "Let them judge the people at all seasons: and it shall be, that every great matter they shall bring unto thee, but every small matter they shall judge: so shall it be easier for thyself."
 
 ## Install
 
@@ -50,6 +48,15 @@ jethro history weekly-brief       # each run's result, time, tokens, files and l
 jethro usage                      # tokens each job used this week
 ```
 
+`jethro usage` totals the tokens by job and model, so you can see which job is using them:
+
+```
+Tokens agents used in the last 7 days, most first:
+
+JOB           MODEL              RUNS  IN      CACHED   OUT
+weekly-brief  claude-sonnet-5-5  1     85,278  412,906  5,345
+```
+
 [sample/](sample) is a complete made-up jobs folder, with a script that checks the agent's work and sends it back to fix what's wrong. [docs/spec.md](docs/spec.md) describes everything Jethro does.
 
 ## What an agent can touch
@@ -67,6 +74,10 @@ Your script isn't sandboxed. Treat what an agent wrote as text to check or publi
 **Cloud scheduled tasks** run on the provider's machines, with only what you give them there. Jethro runs on a machine of yours, laptop or server, with the files, tools and sign-ins it keeps between runs.
 
 **GitHub Actions on a schedule**, with Claude's or Codex's action, runs a script and an agent on a fresh machine each time, and suits work that lives in one repository. Jethro's agent gets none of the script's variables, so it can't reach the keys the script uses to fetch and publish.
+
+## The name
+
+The name comes from Jethro's advice to Moses in Exodus 18:22: "Let them judge the people at all seasons: and it shall be, that every great matter they shall bring unto thee, but every small matter they shall judge: so shall it be easier for thyself."
 
 ## Author
 

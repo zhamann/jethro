@@ -1,6 +1,6 @@
 # How Jethro works
 
-Jethro is cron for AI agents. It runs your scripts on a schedule on a machine you control, gives them a safe way to call Claude Code or Codex, shows the tokens each run used, and tells you when one breaks.
+Jethro is cron for AI agents. It runs your scripts on a schedule on a machine you control and lets them call Claude Code or Codex in a sandbox, under the sign-in you already have, so it needs no API key. It shows the tokens each run used and tells you when one breaks.
 
 **Jethro does only what a script can't do for itself or can't be trusted to get right.** Everything else belongs in the script.
 
