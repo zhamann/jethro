@@ -14,7 +14,8 @@ The repository is public. A real user's jobs, database, runs, logs, settings and
 
 ## Commands
 
-- `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. After a change, run all three and read their whole output, not a `grep` or `tail` of it. CI runs the same three, on Linux for a pull request and on macOS too for `main`.
+- `bin/verify` runs every check, stopping at the first failure: `cargo fmt --check`, clippy, the tests, a build check on the oldest supported Rust, `cargo deny check` (advisories, licenses, banned crates and sources) and shellcheck. Run it after a change and read its whole output, not a `grep` or `tail` of it. It says how to install a tool it's missing. The pre-push hook and CI run it too, CI on Linux for a pull request and on macOS as well for `main`.
+- `rust-toolchain.toml` pins the compiler for development, CI and releases. `rust-version` in `Cargo.toml` is the oldest Rust that `cargo install jethro` works on. Raise it only when a dependency needs a newer one.
 - Don't silence a lint. If one is wrong for Jethro, say so in the pull request.
 - `git config core.hooksPath .githooks`, once per clone, turns on the Git hooks.
 

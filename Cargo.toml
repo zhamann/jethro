@@ -2,6 +2,7 @@
 name = "jethro"
 version = "0.4.0"
 edition = "2024"
+rust-version = "1.89"
 description = "Cron for AI agents. Run scripts on a schedule and let them call a sandboxed Claude Code or Codex under your own sign-in."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zhamann/jethro"
