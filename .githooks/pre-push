@@ -1,0 +1,8 @@
+#!/bin/sh
+pushes_commits=
+while read -r _ local_sha _; do
+  case "$local_sha" in *[!0]*) pushes_commits=1 ;; esac
+done
+[ -n "$pushes_commits" ] || exit 0
+
+exec bin/verify

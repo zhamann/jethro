@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+missing=()
+command -v rustup >/dev/null || missing+=("rustup: https://rustup.rs")
+command -v cargo-deny >/dev/null || missing+=("cargo-deny: cargo install --locked cargo-deny")
+command -v shellcheck >/dev/null || missing+=("shellcheck: brew install shellcheck, or apt-get install shellcheck")
+if [[ ${#missing[@]} -gt 0 ]]; then
+  echo "verify: missing tools, install them and rerun:" >&2
+  printf '  %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+
+run() {
+  printf '\n==> %s\n' "$*"
+  "$@" || {
+    printf '\nverify: "%s" failed; later checks were not run\n' "$*" >&2
+    exit 1
+  }
+}
+
+oldest_rust=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+
+run cargo fmt --check
+run cargo clippy --locked --all-targets -- -D warnings
+run cargo test --locked
+run cargo "+$oldest_rust" check --locked
+run cargo deny check
+run shellcheck bin/* .githooks/*
+
+printf '\nverify: all checks passed\n'
