@@ -16,6 +16,7 @@ The repository is public. A real user's jobs, database, runs, logs, settings and
 
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. After a change, run all three and read their whole output, not a `grep` or `tail` of it. CI runs the same three, on Linux for a pull request and on macOS too for `main`.
 - Don't silence a lint. If one is wrong for Jethro, say so in the pull request.
+- `git config core.hooksPath .githooks`, once per clone, turns on the Git hooks.
 
 ## Code
 
