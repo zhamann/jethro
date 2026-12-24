@@ -15,6 +15,8 @@ pub enum App {
 
 pub struct Start<'a> {
     pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub web: bool,
     pub session: Session<'a>,
     pub sandbox: &'a Sandbox,
 }

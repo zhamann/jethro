@@ -26,10 +26,18 @@ pub struct Call {
     model: Option<String>,
     #[arg(
         long,
+        value_name = "LEVEL",
+        help = "How hard the model thinks, in the app's own words, such as low or high"
+    )]
+    effort: Option<String>,
+    #[arg(
+        long,
         value_name = "PATH",
         help = "Let the agent read this too. Repeat for each"
     )]
     read: Vec<PathBuf>,
+    #[arg(long, help = "Let the agent search and read the web")]
+    web: bool,
 }
 
 pub fn call(context: &Context, call: &Call) -> Result<String> {
@@ -49,11 +57,16 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
 
     let prompt = instructions(context, &call.prompt)?;
     let program = context
-        .search_path()
+        .callers_path()
         .iter()
         .map(|dir| dir.join(call.app.name()))
         .find(|path| path.is_file())
-        .ok_or_else(|| Error::failed(format!("{} isn't installed.", call.app.title())))?;
+        .ok_or_else(|| {
+            Error::failed(format!(
+                "{} isn't installed, or its folder isn't on the script's PATH.",
+                call.app.title()
+            ))
+        })?;
     let sandbox = sandbox(
         context,
         &folder,
@@ -72,12 +85,14 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
     };
     let args = call.app.arguments(&Start {
         model: call.model.as_deref(),
+        effort: call.effort.as_deref(),
+        web: call.web,
         session,
         sandbox: &sandbox,
     });
 
     let agent = store.start_agent(run.id, call.app, call.session.as_deref())?;
-    let mut env = context.small_environment();
+    let mut env = context.agent_environment();
     // WARNING: git refuses to run when it can't read ~/.gitconfig, which the sandbox hides.
     env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
     let transcript = log.with_extension(format!("agent-{agent}.jsonl"));
@@ -160,7 +175,7 @@ fn sandbox(
     }
     readable.extend(
         context
-            .search_path()
+            .callers_path()
             .into_iter()
             .chain(INSTALLED_TOOLS.map(PathBuf::from))
             .chain(program_folders(program))

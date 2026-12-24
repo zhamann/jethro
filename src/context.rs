@@ -70,24 +70,34 @@ impl Context {
         Ok((store, settings))
     }
 
-    pub fn search_path(&self) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        for dir in self
-            .exe
+    fn usual_path(&self) -> Vec<PathBuf> {
+        self.exe
             .parent()
             .map(Path::to_path_buf)
             .into_iter()
             .chain([self.home.join(".local/bin")])
             .chain(SYSTEM_PATH.map(PathBuf::from))
-        {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-        dirs
+            .collect()
     }
 
-    pub fn small_environment(&self) -> BTreeMap<String, String> {
+    pub fn callers_path(&self) -> Vec<PathBuf> {
+        match self.environment.get("PATH") {
+            Some(path) => std::env::split_paths(path)
+                .filter(|dir| dir.is_absolute())
+                .collect(),
+            None => self.usual_path(),
+        }
+    }
+
+    pub fn script_environment(&self) -> BTreeMap<String, String> {
+        self.small_environment(&self.usual_path())
+    }
+
+    pub fn agent_environment(&self) -> BTreeMap<String, String> {
+        self.small_environment(&self.callers_path())
+    }
+
+    fn small_environment(&self, path: &[PathBuf]) -> BTreeMap<String, String> {
         let mut env: BTreeMap<String, String> = PASSED
             .iter()
             .filter_map(|name| {
@@ -103,12 +113,14 @@ impl Context {
                 env.entry(name.to_string()).or_insert(value);
             }
         }
-        let path: Vec<String> = self
-            .search_path()
-            .iter()
-            .map(|dir| dir.display().to_string())
-            .collect();
-        env.insert("PATH".to_string(), path.join(":"));
+        let mut dirs: Vec<String> = Vec::new();
+        for dir in path {
+            let dir = dir.display().to_string();
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        env.insert("PATH".to_string(), dirs.join(":"));
         env
     }
 }

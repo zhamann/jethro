@@ -39,14 +39,19 @@ pub fn arguments(start: &Start) -> Vec<String> {
         "-C",
     ]);
     args.push(shown(&sandbox.work));
+    let web = if start.web { "live" } else { "disabled" };
     let mut settings = vec![
         format!("default_permissions={}", quoted("jethro")),
         format!("permissions.jethro.filesystem={}", table(&filesystem)),
         "permissions.jethro.network.enabled=false".to_string(),
         format!("approval_policy={}", quoted("never")),
-        format!("web_search={}", quoted("live")),
+        format!("web_search={}", quoted(web)),
+        "allow_login_shell=false".to_string(),
     ];
     settings.extend(OUTSIDE_THE_SANDBOX.map(|feature| format!("features.{feature}=false")));
+    if let Some(effort) = start.effort {
+        settings.push(format!("model_reasoning_effort={}", quoted(effort)));
+    }
     for setting in settings {
         args.extend(["-c".to_string(), setting]);
     }
@@ -108,6 +113,8 @@ mod tests {
     fn start(session: Session) -> Vec<String> {
         arguments(&Start {
             model: Some("gpt"),
+            effort: Some("low"),
+            web: false,
             session,
             sandbox: &sandbox(),
         })
@@ -124,8 +131,10 @@ mod tests {
         assert!(configs.contains(&"default_permissions=\"jethro\""));
         assert!(configs.contains(&"permissions.jethro.network.enabled=false"));
         assert!(configs.contains(&"permissions.jethro.filesystem={\":minimal\"=\"read\", \":tmpdir\"=\"write\", \"/jobs\"=\"read\", \"/home/u\"=\"deny\", \"/data\"=\"deny\", \"/data/runs/brief/1\"=\"write\"}"));
+        assert!(configs.contains(&"web_search=\"disabled\""));
         assert!(configs.contains(&"features.apps=false"));
         assert!(configs.contains(&"features.plugins=false"));
+        assert!(configs.contains(&"model_reasoning_effort=\"low\""));
         assert_eq!(after(&args, "-C"), "/data/runs/brief/1");
         assert_eq!(after(&args, "-m"), "gpt");
         assert_eq!(args.last().unwrap(), "-");

@@ -36,7 +36,7 @@ struct Script<'a> {
 
 impl Script<'_> {
     fn run(self, context: &Context) -> Result<Ended> {
-        let mut env = context.small_environment();
+        let mut env = context.script_environment();
         env.insert("JETHRO_JOB".to_string(), self.job.to_string());
         if let Some(run) = self.run {
             env.insert("JETHRO_RUN".to_string(), run.display().to_string());

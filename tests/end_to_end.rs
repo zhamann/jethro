@@ -411,6 +411,24 @@ fn agents_never_get_the_home_or_data_folder() {
 }
 
 #[test]
+fn an_agent_is_found_and_works_on_the_scripts_path() {
+    let bench = Bench::new();
+    std::fs::create_dir_all(bench.path("home/.node/bin")).unwrap();
+    bench.program("home/.node/bin/claude", WRITER);
+    bench.write(
+        "home/jobs/jobs.toml",
+        "[brief]\nschedule = \"every 60m\"\nrun = \"PATH=$HOME/.node/bin:relative:$PATH; echo hi | jethro agent claude\"\n",
+    );
+    bench.ok(&["install", "jobs/jobs.toml"]);
+    bench.ok(&["run", "brief"]);
+    let node = bench.path("home/.node/bin").display().to_string();
+    let env = bench.read("home/agent-env");
+    assert!(env.contains(&format!("PATH={node}:/")), "{env}");
+    let calls = bench.read("home/calls");
+    assert!(calls.contains(&format!("Read(/{node}/**)")), "{calls}");
+}
+
+#[test]
 fn an_agent_says_why_it_failed_and_works_only_inside_a_job() {
     let bench = Bench::installed(
         "[brief]\nschedule = \"every 60m\"\nrun = \"echo hello | jethro agent codex\"\n",
@@ -419,7 +437,7 @@ fn an_agent_says_why_it_failed_and_works_only_inside_a_job() {
     assert!(
         bench
             .fails(&["run", "brief"])
-            .contains("Codex isn't installed")
+            .contains("Codex isn't installed, or its folder isn't on the script's PATH.")
     );
     bench.program(
         "home/.local/bin/codex",
