@@ -8,7 +8,8 @@ use crate::apps::{App, Reply};
 use crate::error::{Error, Result};
 use crate::time;
 
-const VERSION: i64 = 3;
+const OLDEST: i64 = 3;
+const MIGRATIONS: [&str; 1] = [include_str!("../migrations/0003-schema.sql")];
 const RUN: &str =
     "SELECT id, job, due_at, started_at, finished_at, folder, log, result, summary FROM runs";
 
@@ -85,18 +86,24 @@ impl Store {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            VERSION => {}
-            0 => {
-                tx.execute_batch(include_str!("schema.sql"))?;
-                tx.pragma_update(None, "user_version", VERSION)?;
+        let file = path.display();
+        if (1..OLDEST).contains(&version) {
+            return Err(Error::failed(format!(
+                "{file} was made by Jethro 0.3 or earlier, which this version can't read. Move it somewhere else to start a new one."
+            )));
+        }
+        let mut newest = 0;
+        for (number, migration) in (OLDEST..).zip(MIGRATIONS) {
+            if number > version {
+                tx.execute_batch(migration)?;
+                tx.pragma_update(None, "user_version", number)?;
             }
-            _ => {
-                return Err(Error::failed(format!(
-                    "{} was made by a different version of Jethro. Move it somewhere else to start a new one.",
-                    path.display()
-                )));
-            }
+            newest = number;
+        }
+        if version > newest {
+            return Err(Error::failed(format!(
+                "{file} was made by a newer version of Jethro. Update Jethro to use it."
+            )));
         }
         tx.commit()?;
         Ok(Self { conn })
@@ -376,16 +383,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_a_database_from_another_version() {
+    fn refuses_a_database_it_cannot_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("jethro.db");
         Store::open(&path).unwrap();
         assert!(Store::open(&path).is_ok());
-        Connection::open(&path)
-            .unwrap()
-            .pragma_update(None, "user_version", 1)
-            .unwrap();
-        let error = Store::open(&path).err().unwrap().to_string();
-        assert!(error.contains("different version"), "{error}");
+        for (version, why) in [(1, "0.3 or earlier"), (1000, "newer version")] {
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+            let error = Store::open(&path).err().unwrap().to_string();
+            assert!(error.contains(why), "{error}");
+        }
     }
 }

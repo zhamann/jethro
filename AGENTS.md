@@ -38,7 +38,7 @@ The repository is public. A real user's jobs, database, runs, logs, settings and
 ## Database
 
 - Tables are `STRICT` with foreign keys on, and the schema enforces the rules with `CHECK`, `UNIQUE` and foreign keys.
-- `src/schema.sql` is the whole schema. There are no migrations: a change to it raises `VERSION` in `src/store.rs`, and Jethro refuses a database from another version.
+- Schema changes are new numbered files in `migrations/`, listed in `src/store.rs` and applied in order whenever a command opens the database. Never edit a shipped migration. A job that's running keeps using the database while a newer Jethro migrates it, so a migration only adds what the version before it can ignore.
 
 ## Git and pull requests
 
