@@ -10,3 +10,8 @@ run = "news/run"
 schedule = "daily 08:00, 20:00"
 run = "bin/backups --newest"
 limit = "5m"
+
+[missing-tests]
+schedule = "Sat 06:00"
+run = "code/run"
+limit = "1h"

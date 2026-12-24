@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+repo="$PWD/repos/calculator.git"
+git -C "$repo" fetch --quiet origin main
+base=$(git -C "$repo" rev-parse FETCH_HEAD)
+mkdir "$JETHRO_RUN/code"
+git -C "$repo" archive "$base" | tar -x -C "$JETHRO_RUN/code"
+jethro agent claude code/task.md > "$JETHRO_RUN/summary.md"
+code/propose "$repo" "$base" "$JETHRO_RUN/code" "$JETHRO_RUN/summary.md"

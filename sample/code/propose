@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+export GIT_DIR="$1" GIT_WORK_TREE="$3"
+base=$2
+summary=$4
+cd "$GIT_WORK_TREE"
+git read-tree "$base"
+git add --all
+changed=$(git diff --cached --name-only "$base")
+if [ -z "$changed" ]; then
+  echo "No test worth adding"
+  exit
+fi
+outside=$(echo "$changed" | grep -v '^tests/' | paste -sd ' ' -)
+if [ -n "$outside" ]; then
+  echo "The agent changed files outside tests/: $outside"
+  exit 1
+fi
+title="test: cover what no test did"
+commit=$(git commit-tree "$(git write-tree)" -p "$base" -m "$title")
+branch="missing-tests-$(basename "$JETHRO_RUN")"
+git push --quiet origin "$commit:refs/heads/$branch"
+gh pr create --repo "$(git remote get-url origin)" --base main --head "$branch" \
+  --title "$title" --body-file "$summary"
