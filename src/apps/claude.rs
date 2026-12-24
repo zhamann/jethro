@@ -5,13 +5,16 @@ use serde_json::{Value, json};
 use super::{Reply, Session, Start, shown, words};
 
 // WARNING: Glob and Grep search outside the sandbox, so an agent searches with its shell instead.
-const TOOLS: &str = "Bash,Read,Edit,Write,WebSearch,WebFetch";
+const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];
+const WEB_TOOLS: [&str; 2] = ["WebSearch", "WebFetch"];
 pub const SIGN_IN: &str = "claude auth login";
 
 pub fn arguments(start: &Start) -> Vec<String> {
     let sandbox = start.sandbox;
     let rule = |tool: &str, path: &Path| format!("{tool}(/{}/**)", path.display());
-    let mut allow = words(&["Bash", "WebSearch", "WebFetch"]);
+    let web = if start.web { &WEB_TOOLS[..] } else { &[] };
+    let mut allow = words(&["Bash"]);
+    allow.extend(words(web));
     for path in sandbox.readable.iter().chain([&sandbox.work]) {
         allow.push(rule("Read", path));
     }
@@ -51,12 +54,14 @@ pub fn arguments(start: &Start) -> Vec<String> {
         "",
         "--strict-mcp-config",
         "--tools",
-        TOOLS,
-        "--settings",
     ]);
-    args.push(settings.to_string());
+    args.push([&TOOLS, web].concat().join(","));
+    args.extend(["--settings".to_string(), settings.to_string()]);
     if let Some(model) = start.model {
         args.extend(words(&["--model", model]));
+    }
+    if let Some(effort) = start.effort {
+        args.extend(words(&["--effort", effort]));
     }
     match start.session {
         Session::Single => args.extend(words(&["--no-session-persistence"])),
@@ -101,6 +106,8 @@ mod tests {
     fn start(session: Session) -> Vec<String> {
         arguments(&Start {
             model: Some("opus"),
+            effort: Some("low"),
+            web: false,
             session,
             sandbox: &sandbox(),
         })
@@ -130,6 +137,24 @@ mod tests {
         assert_eq!(after(&args, "--permission-mode"), "dontAsk");
         assert_eq!(after(&args, "--setting-sources"), "");
         assert_eq!(after(&args, "--model"), "opus");
+        assert_eq!(after(&args, "--effort"), "low");
+    }
+
+    #[test]
+    fn reaches_the_web_only_when_asked() {
+        let offline = start(Session::Single);
+        assert!(!offline.iter().any(|arg| arg.contains("Web")));
+        let online = arguments(&Start {
+            model: None,
+            effort: None,
+            web: true,
+            session: Session::Single,
+            sandbox: &sandbox(),
+        });
+        assert!(after(&online, "--tools").ends_with(",WebSearch,WebFetch"));
+        let settings: Value = serde_json::from_str(after(&online, "--settings")).unwrap();
+        let allow = settings["permissions"]["allow"].as_array().unwrap();
+        assert!(allow.contains(&json!("WebSearch")) && allow.contains(&json!("WebFetch")));
     }
 
     #[test]

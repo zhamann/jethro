@@ -61,7 +61,7 @@ weekly-brief  claude-sonnet-5-5  1     85,278  412,906  5,345
 
 ## What an agent can touch
 
-The agent works in a new folder made for that run, and can write nowhere else but the system's temporary folders. It can read your jobs folder, installed tools and whatever `--read` names, but not the rest of your home folder. It can search and read the web, but its shell has no network. If the sandbox can't start, neither does the agent.
+The agent works in a new folder made for that run, and can write nowhere else but the system's temporary folders. It can read your jobs folder, installed tools and whatever `--read` names, but not the rest of your home folder. Its shell has no network, and it can search and read the web only if the script passes `--web`. If the sandbox can't start, neither does the agent.
 
 Your script isn't sandboxed. Treat what an agent wrote as text to check or publish, and never run it, because a page it read may have misled it.
 
@@ -73,7 +73,7 @@ Your script isn't sandboxed. Treat what an agent wrote as text to check or publi
 
 **Cloud scheduled tasks** run on the provider's machines, with only what you give them there. Jethro runs on a machine of yours, laptop or server, with the files, tools and sign-ins it keeps between runs.
 
-**GitHub Actions on a schedule**, with Claude's or Codex's action, runs a script and an agent on a fresh machine each time, and suits work that lives in one repository. Jethro's agent gets none of the script's variables, so it can't reach the keys the script uses to fetch and publish.
+**GitHub Actions on a schedule**, with Claude's or Codex's action, runs a script and an agent on a fresh machine each time, and suits work that lives in one repository. Jethro's agent gets none of the script's variables but `PATH`, so it can't reach the keys the script uses to fetch and publish.
 
 ## The name
 
