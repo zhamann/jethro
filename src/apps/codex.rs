@@ -2,6 +2,19 @@ use serde_json::Value;
 
 use super::{Reply, Session, Start, shown, words};
 
+// WARNING: these act through the user's account, plugins, browser or screen, which the sandbox doesn't cover. Codex turns them on by default and gives each release more.
+const OUTSIDE_THE_SANDBOX: [&str; 10] = [
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "hooks",
+    "image_generation",
+    "in_app_browser",
+    "plugins",
+    "remote_plugin",
+    "tool_suggest",
+];
 pub const SIGN_IN: &str = "codex login";
 
 pub fn arguments(start: &Start) -> Vec<String> {
@@ -26,14 +39,16 @@ pub fn arguments(start: &Start) -> Vec<String> {
         "-C",
     ]);
     args.push(shown(&sandbox.work));
-    for (key, value) in [
-        ("default_permissions", quoted("jethro")),
-        ("permissions.jethro.filesystem", table(&filesystem)),
-        ("permissions.jethro.network.enabled", "false".to_string()),
-        ("approval_policy", quoted("never")),
-        ("web_search", quoted("live")),
-    ] {
-        args.extend(["-c".to_string(), format!("{key}={value}")]);
+    let mut settings = vec![
+        format!("default_permissions={}", quoted("jethro")),
+        format!("permissions.jethro.filesystem={}", table(&filesystem)),
+        "permissions.jethro.network.enabled=false".to_string(),
+        format!("approval_policy={}", quoted("never")),
+        format!("web_search={}", quoted("live")),
+    ];
+    settings.extend(OUTSIDE_THE_SANDBOX.map(|feature| format!("features.{feature}=false")));
+    for setting in settings {
+        args.extend(["-c".to_string(), setting]);
     }
     if let Some(model) = start.model {
         args.extend(words(&["-m", model]));
@@ -109,6 +124,8 @@ mod tests {
         assert!(configs.contains(&"default_permissions=\"jethro\""));
         assert!(configs.contains(&"permissions.jethro.network.enabled=false"));
         assert!(configs.contains(&"permissions.jethro.filesystem={\":minimal\"=\"read\", \":tmpdir\"=\"write\", \"/jobs\"=\"read\", \"/home/u\"=\"deny\", \"/data\"=\"deny\", \"/data/runs/brief/1\"=\"write\"}"));
+        assert!(configs.contains(&"features.apps=false"));
+        assert!(configs.contains(&"features.plugins=false"));
         assert_eq!(after(&args, "-C"), "/data/runs/brief/1");
         assert_eq!(after(&args, "-m"), "gpt");
         assert_eq!(args.last().unwrap(), "-");
