@@ -2,6 +2,8 @@
 
 Jethro is cron for AI agents. It runs your scripts on a schedule on a machine you control and lets them call Claude Code or Codex in a sandbox, under the sign-in you already have, so it needs no API key. It shows the tokens each run used and tells you when one breaks.
 
+![Jethro in a terminal with made-up jobs. jethro status lists each job's last result and next run, with one failed backup check. jethro history shows one run's time, tokens, files and log. jethro usage totals the week's tokens by job and model](https://raw.githubusercontent.com/zhamann/jethro/main/docs/screenshots/status.webp)
+
 A job is a script. Where it needs judgment, it calls `jethro agent`, which starts Claude Code or Codex in a sandbox, waits, and prints the answer. The script does the rest: fetching, checking, publishing. Nothing about how you work is built in, so a review, an approval or a retry is a few lines you write the way you like them.
 
 It's a command-line tool for macOS and Linux, written in Rust. Run it on your laptop for jobs that need what's on it, or on an always-on Mac or Linux server so jobs run while the laptop's shut.
