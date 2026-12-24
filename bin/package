@@ -3,7 +3,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 tools=$PWD/dist/tools
 release=$PWD/dist/release
 rm -rf "$PWD/dist/tools" "$PWD/dist/release"
@@ -23,42 +22,16 @@ shasum -a 256 -c - <<< "$sum  $tools/about.tar.gz"
 tar -xzf "$tools/about.tar.gz" -C "$tools"
 "$tools/$about/cargo-about" generate --locked --fail about.hbs -o "$tools/THIRD-PARTY-LICENSES.txt"
 
-for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+while read -r platform target; do
   folder=dist/binaries/$target
   chmod +x "$folder/jethro"
   cp README.md LICENSE-MIT LICENSE-APACHE "$tools/THIRD-PARTY-LICENSES.txt" "$folder/"
-  tar -czf "$release/jethro-$target.tar.gz" -C "$folder" \
+  tar -czf "$release/jethro-$platform.tar.gz" -C "$folder" \
     jethro README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt
-done
+done << 'PLATFORMS'
+Darwin-arm64 aarch64-apple-darwin
+Darwin-x86_64 x86_64-apple-darwin
+Linux-aarch64 aarch64-unknown-linux-musl
+Linux-x86_64 x86_64-unknown-linux-musl
+PLATFORMS
 (cd "$release" && shasum -a 256 -- *.tar.gz > SHA256SUMS)
-
-sum() {
-  sed -n "s/  jethro-$1.tar.gz\$//p" "$release/SHA256SUMS"
-}
-download=https://github.com/zhamann/jethro/releases/download/v$version
-cat > dist/jethro.rb << FORMULA
-class Jethro < Formula
-  desc "Cron for AI agents"
-  homepage "https://zhamann.com/projects/jethro/"
-  version "$version"
-  license any_of: ["MIT", "Apache-2.0"]
-
-  depends_on :macos
-
-  if Hardware::CPU.arm?
-    url "$download/jethro-aarch64-apple-darwin.tar.gz"
-    sha256 "$(sum aarch64-apple-darwin)"
-  else
-    url "$download/jethro-x86_64-apple-darwin.tar.gz"
-    sha256 "$(sum x86_64-apple-darwin)"
-  end
-
-  def install
-    bin.install "jethro"
-  end
-
-  test do
-    assert_match version.to_s, shell_output("#{bin}/jethro --version")
-  end
-end
-FORMULA

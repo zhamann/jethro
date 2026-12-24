@@ -45,4 +45,4 @@ The repository is public. A real user's jobs, database, runs, logs, settings and
 - All changes land through pull requests; never push to `main`.
 - Branch names: `<type>/<short-description>`, e.g. `feat/schedules`.
 - PR titles and commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `build:`, `docs:`, `test:`, `refactor:`).
-- To release, land a `chore: release X.Y.Z` pull request that raises the version in `Cargo.toml` and `Cargo.lock`. Once it's on `main`, the release workflow runs CI, publishes to crates.io, makes the GitHub release with the archives from `bin/build` and `bin/package`, and updates the formula in `zhamann/homebrew-tap`. If it fails, re-run the failed jobs: they skip what's already published.
+- To release, land a `chore: release X.Y.Z` pull request that raises the version in `Cargo.toml` and `Cargo.lock`. Once it's on `main`, the release workflow runs CI, publishes to crates.io and makes the GitHub release with the archives from `bin/build` and `bin/package`. If it fails, re-run the failed jobs: they skip what's already published.
