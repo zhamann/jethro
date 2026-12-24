@@ -8,11 +8,23 @@ It's a command-line tool for macOS and Linux, written in Rust. Run it on your la
 
 ## Install
 
-You need [Rust](https://rustup.rs), and [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex) installed and signed in on the machine that runs the jobs. Jethro starts them under your own sign-in, so it needs no API key, even on a server.
+On a Mac, with [Homebrew](https://brew.sh):
 
 ```sh
-cargo install jethro
+brew install zhamann/tap/jethro
 ```
+
+On Linux:
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/zhamann/jethro/releases/latest/download/jethro-$(uname -m)-unknown-linux-musl.tar.gz" |
+  tar -xz -C ~/.local/bin jethro
+```
+
+With [Rust](https://rustup.rs), on either: `cargo install jethro`.
+
+You also need [Claude Code](https://code.claude.com/docs) or [Codex](https://developers.openai.com/codex) installed and signed in on the machine that runs the jobs. Jethro starts them under your own sign-in, so it needs no API key, even on a server.
 
 ## A first job
 
