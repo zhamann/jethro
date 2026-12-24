@@ -25,10 +25,16 @@ pub fn status(context: &Context) -> Result<String> {
     } else {
         format!("The schedule is off. `jethro install {file}` turns it on.")
     }];
-    let busy = Lock::holder(&context.lock())?.is_some();
+    let waiting: Vec<String> = store
+        .unfinished()?
+        .into_iter()
+        .filter(|run| run.started.is_none())
+        .map(|run| run.job)
+        .collect();
     let mut rows = vec![["JOB", "LAST RUN", "RESULT", "NEXT RUN", "SUMMARY"].map(String::from)];
     for job in &jobs.jobs {
-        let last = store.history(&job.name, 1)?.pop();
+        let last = store.last_started(&job.name)?;
+        let busy = is_busy(context, &job.name)?;
         let started = last.as_ref().and_then(|run| run.started.as_ref());
         let next = job
             .schedule
@@ -44,7 +50,11 @@ pub fn status(context: &Context) -> Result<String> {
             started.map_or("never".to_string(), |run| spoken(run.at, context.zone)),
             last.as_ref()
                 .map_or(String::new(), |run| result(run, busy).to_string()),
-            next.map_or("-".to_string(), |at| spoken(at, context.zone)),
+            if waiting.contains(&job.name) {
+                "waiting".to_string()
+            } else {
+                next.map_or("-".to_string(), |at| spoken(at, context.zone))
+            },
             summary,
         ]);
     }
@@ -60,7 +70,7 @@ pub fn history(context: &Context, name: &str) -> Result<String> {
         Jobs::load(&settings.jobs_file)?.find(name)?;
         return Ok(format!("{name} hasn't run yet."));
     }
-    let busy = Lock::holder(&context.lock())?.is_some();
+    let busy = is_busy(context, name)?;
     let mut entries = Vec::new();
     for run in &runs {
         entries.push(entry(run, &store.agents(run.id)?, busy, context.zone));
@@ -130,12 +140,15 @@ fn entry(run: &Run, agents: &[Agent], busy: bool, zone: Tz) -> String {
         .fold(heading, |entry, line| format!("{entry}\n  {line}"))
 }
 
+fn is_busy(context: &Context, job: &str) -> Result<bool> {
+    Ok(Lock::holder(&context.job_lock(job))?.is_some())
+}
+
 fn result(run: &Run, busy: bool) -> &'static str {
-    match (&run.finished, &run.started) {
-        (Some(finished), _) => finished.outcome.name(),
-        (None, Some(_)) if busy => "running",
-        (None, Some(_)) => "cut off",
-        (None, None) => "waiting",
+    match &run.finished {
+        Some(finished) => finished.outcome.name(),
+        None if busy => "running",
+        None => "cut off",
     }
 }
 

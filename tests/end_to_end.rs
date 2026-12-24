@@ -268,9 +268,54 @@ fn old_files_are_deleted_and_the_history_stays() {
 }
 
 #[test]
+fn due_jobs_run_at_the_same_time() {
+    let meet = |own: &str, other: &str| {
+        format!(
+            "[{own}]\nschedule = \"every 60m\"\nlimit = \"20s\"\nrun = \"touch {own}; until [ -e {other} ]; do sleep 0.1; done; echo met\"\n"
+        )
+    };
+    let bench = Bench::installed(&(meet("one", "two") + &meet("two", "one")));
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    for job in ["one", "two"] {
+        let history = bench.ok(&["history", job]);
+        assert!(
+            history.contains("  ok in ") && history.contains("met"),
+            "{history}"
+        );
+    }
+}
+
+#[test]
+fn a_job_never_overlaps_itself() {
+    let bench = Bench::installed(
+        "keep = \"1s\"\n[slow]\nschedule = \"every 60m\"\nrun = \"echo ran >> runs; touch $JETHRO_RUN/started started; until [ -e go ]; do sleep 0.1; done; ls $JETHRO_RUN\"\n",
+    );
+    let mut by_hand = bench.start(&["run", "slow"]);
+    bench.wait_for("home/jobs/started");
+    thread::sleep(Duration::from_secs(2));
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    assert_eq!(bench.read("home/jobs/runs"), "ran\n");
+    let status = bench.ok(&["status"]);
+    assert!(
+        status.contains("running") && status.contains("waiting"),
+        "{status}"
+    );
+    bench.write("home/jobs/go", "");
+    by_hand.wait().unwrap();
+    let history = bench.ok(&["history", "slow"]);
+    assert!(history.contains("  started\n"), "{history}");
+    bench.ok(&["tick"]);
+    bench.ok(&["tick"]);
+    assert_eq!(bench.read("home/jobs/runs"), "ran\nran\n");
+}
+
+#[test]
 fn runs_each_due_job_once_in_order_and_reports_failures() {
     let bench = Bench::installed(
         r#"
+at_once = 1
 on_failure = "bin/alert"
 [second]
 schedule = "every 60m"
@@ -300,7 +345,16 @@ fn a_run_that_was_cut_off_counts_as_failed() {
     let mut tick = bench.start(&["tick"]);
     bench.wait_for("home/jobs/started");
     assert!(bench.ok(&["status"]).contains("running"));
-    assert!(bench.fails(&["run", "slow"]).contains("A job is running"));
+    assert!(
+        bench
+            .fails(&["run", "slow"])
+            .contains("slow is already running")
+    );
+    assert!(
+        bench
+            .fails(&["install", "jobs/jobs.toml"])
+            .contains("Jobs are running")
+    );
     let stopped = Command::new("kill").arg(tick.id().to_string()).status();
     assert!(stopped.unwrap().success());
     tick.wait().unwrap();
@@ -313,21 +367,26 @@ fn a_run_that_was_cut_off_counts_as_failed() {
 }
 
 #[test]
-fn uninstall_ends_the_running_job_and_stops_the_schedule() {
+fn uninstall_ends_every_running_job_and_stops_the_schedule() {
     let bench = Bench::installed(
-        "on_failure = \"bin/alert\"\n[slow]\nschedule = \"every 60m\"\nrun = \"touch started; sleep 60\"\n",
+        "at_once = 1\non_failure = \"bin/alert\"\n[slow]\nschedule = \"every 60m\"\nrun = \"touch started; sleep 60\"\n[by-hand]\nschedule = \"every 525600m\"\nrun = \"touch by-hand; sleep 60\"\n[waits]\nschedule = \"every 60m\"\nrun = \"touch waited\"\n",
     );
     bench.last_checked("2026-01-05T00:00:00Z");
     let mut tick = bench.start(&["tick"]);
+    let mut by_hand = bench.start(&["run", "by-hand"]);
     bench.wait_for("home/jobs/started");
+    bench.wait_for("home/jobs/by-hand");
     bench.ok(&["uninstall"]);
     tick.wait().unwrap();
+    by_hand.wait().unwrap();
+    assert!(bench.ok(&["history", "waits"]).contains("hasn't run yet"));
     let status = bench.ok(&["status"]);
     assert!(status.starts_with("The schedule is off"), "{status}");
     assert!(status.contains("Cut off before it finished"), "{status}");
     bench.last_checked("2026-01-05T00:00:00Z");
     bench.ok(&["tick"]);
     assert_eq!(names(&bench.path("data/runs/slow")), 1);
+    assert!(!bench.path("home/jobs/waited").exists());
     assert_eq!(bench.read("home/jobs/failures.txt"), "");
 }
 

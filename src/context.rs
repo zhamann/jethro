@@ -36,6 +36,14 @@ impl Context {
         self.data.join("lock")
     }
 
+    pub fn job_locks(&self) -> PathBuf {
+        self.data.join("locks")
+    }
+
+    pub fn job_lock(&self, job: &str) -> PathBuf {
+        self.job_locks().join(job)
+    }
+
     pub fn runs(&self) -> PathBuf {
         self.data.join("runs")
     }

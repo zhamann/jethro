@@ -13,6 +13,7 @@ pub struct Jobs {
     pub folder: PathBuf,
     pub on_failure: Option<String>,
     pub keep: Option<Duration>,
+    pub at_once: usize,
     pub jobs: Vec<Job>,
 }
 
@@ -49,6 +50,14 @@ impl Jobs {
         };
         let limit = length("limit", table.remove("limit"))?;
         let keep = length("keep", table.remove("keep"))?;
+        let at_once = match table.remove("at_once") {
+            Some(value) => value
+                .as_integer()
+                .and_then(|count| usize::try_from(count).ok())
+                .filter(|count| *count > 0)
+                .ok_or("`at_once` must be how many jobs may run at the same time, like 2")?,
+            None => usize::MAX,
+        };
         let jobs = table
             .into_iter()
             .map(|(name, value)| job(&name, value, limit).map_err(|why| format!("[{name}] {why}")))
@@ -57,6 +66,7 @@ impl Jobs {
             folder: folder.to_path_buf(),
             on_failure,
             keep,
+            at_once,
             jobs,
         })
     }
@@ -176,7 +186,13 @@ mod tests {
             let error = parse(&format!("{good}{bad}")).unwrap_err();
             assert!(error.contains(why), "{bad}: {error}");
         }
-        for bad in ["bad = 1", "limit = \"soon\"", "keep = 30"] {
+        for bad in [
+            "bad = 1",
+            "limit = \"soon\"",
+            "keep = 30",
+            "at_once = 0",
+            "at_once = \"2\"",
+        ] {
             assert!(parse(&format!("{bad}\n{good}")).is_err(), "{bad}");
         }
     }
