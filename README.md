@@ -57,7 +57,29 @@ JOB           MODEL              RUNS  IN      CACHED   OUT
 weekly-brief  claude-sonnet-5-5  1     85,278  412,906  5,345
 ```
 
-[sample/](sample) is a complete made-up jobs folder, with a script that checks the agent's work and sends it back to fix what's wrong. [docs/spec.md](docs/spec.md) describes everything Jethro does.
+## A coding job
+
+An agent can work on your code too. [sample/code](sample/code) has one add a missing test every Saturday and open a pull request:
+
+```sh
+#!/bin/sh
+set -e
+repo="$PWD/repos/calculator.git"
+git -C "$repo" fetch --quiet origin main
+base=$(git -C "$repo" rev-parse FETCH_HEAD)
+mkdir "$JETHRO_RUN/code"
+git -C "$repo" archive "$base" | tar -x -C "$JETHRO_RUN/code"
+jethro agent claude code/task.md > "$JETHRO_RUN/summary.md"
+code/propose "$repo" "$base" "$JETHRO_RUN/code" "$JETHRO_RUN/summary.md"
+```
+
+The agent gets a copy of the code and runs the tests itself, inside its sandbox. The script never runs what the agent wrote. `code/propose` commits it from a clone the agent can't change, refuses anything outside `tests/`, and leaves the merge to you. Make that clone once, in your jobs folder:
+
+```sh
+git clone --bare https://github.com/you/calculator.git repos/calculator.git
+```
+
+[sample/](sample) is a complete made-up jobs folder, which also has a script that checks an agent's writing and sends it back to fix what's wrong. [docs/spec.md](docs/spec.md) describes everything Jethro does.
 
 ## What an agent can touch
 

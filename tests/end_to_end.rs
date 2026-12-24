@@ -204,6 +204,81 @@ fn writes_checks_fixes_and_publishes_a_brief() {
 }
 
 #[test]
+fn proposes_an_agents_code_only_when_it_stays_in_bounds() {
+    let bench = Bench::new();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(bench.path("home"))
+            .env_clear()
+            .env("HOME", bench.path("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    bench.write(
+        "home/.gitconfig",
+        "[user]\nname = Sam\nemail = sam@example.com\n",
+    );
+    git(&["init", "--quiet", "--initial-branch=main", "project"]);
+    std::fs::create_dir(bench.path("home/project/tests")).unwrap();
+    bench.write("home/project/tests/old", "old\n");
+    bench.write("home/project/code.txt", "code\n");
+    git(&["-C", "project", "add", "."]);
+    git(&["-C", "project", "commit", "--quiet", "-m", "start"]);
+    git(&[
+        "clone",
+        "--quiet",
+        "--bare",
+        "project",
+        "jobs/repos/calculator.git",
+    ]);
+    bench.program(
+        "home/.local/bin/gh",
+        "#!/bin/sh\necho \"$@\" > \"$HOME/gh-call\"\necho https://example.com/pull/1\n",
+    );
+    let writes = |files: &str| {
+        let answer = r#"{"type":"result","is_error":false,"result":"Covers it","session_id":"s"}"#;
+        bench.program(
+            "home/.local/bin/claude",
+            &format!(
+                "#!/bin/sh\nfor file in {files}; do echo new > code/$file; done\necho '{answer}'\n"
+            ),
+        );
+    };
+    bench.ok(&["install", "jobs/jobs.toml"]);
+
+    writes("tests/new code.txt");
+    let refused = bench.fails(&["run", "missing-tests"]);
+    assert!(refused.contains("outside tests/: code.txt"), "{refused}");
+    assert_eq!(bench.read("home/gh-call"), "");
+
+    writes("");
+    assert!(
+        bench
+            .ok(&["run", "missing-tests"])
+            .contains("No test worth adding")
+    );
+
+    writes("tests/new");
+    let shown = bench.ok(&["run", "missing-tests"]);
+    assert!(shown.contains("https://example.com/pull/1"), "{shown}");
+    let branches = git(&["-C", "project", "branch", "--list", "missing-tests-*"]);
+    assert_eq!(branches.lines().count(), 1, "{branches}");
+    let changed = git(&[
+        "-C",
+        "project",
+        "diff",
+        "--name-only",
+        "main",
+        branches.trim(),
+    ]);
+    assert_eq!(changed, "tests/new\n");
+}
+
+#[test]
 fn a_job_that_outlasts_its_limit_fails_and_lets_the_next_one_run() {
     let bench = Bench::installed(
         r#"
