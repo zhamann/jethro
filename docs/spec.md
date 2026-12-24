@@ -83,7 +83,7 @@ Exit code 0 means the run worked, and anything else means it failed. The last li
 
 Jethro's data folder is `~/Library/Application Support/jethro` on macOS and `~/.local/share/jethro` on Linux, or `--data DIR`. It holds a SQLite database of runs, each run's folder at `runs/NAME/YYYYMMDD-HHMMSS`, and each run's log, which is kept where agents can't write.
 
-When a scheduled run fails, including one that was killed or never started, Jethro runs `on_failure` with that run's environment and its summary on stdin. When `jobs.toml` is broken, there's no run, so `JETHRO_JOB` is `jobs.toml`, `JETHRO_RUN` isn't set, and stdin is the error. `on_failure` gets ten minutes.
+When a scheduled run fails, including one that was killed, Jethro runs `on_failure` with that run's environment and its summary on stdin. When `jobs.toml` is broken, there's no run, so `JETHRO_JOB` is `jobs.toml`, `JETHRO_RUN` isn't set, and stdin is the error. `on_failure` gets ten minutes.
 
 ## Agents
 
@@ -129,7 +129,11 @@ jethro agent claude --read "$node" news/write.md
 
 The script itself isn't sandboxed. It should treat what an agent wrote as text to check or publish, and never run it, because a page the agent read may have misled it.
 
-If the app fails or is signed out, `jethro agent` says so and exits 1. If it hit a usage limit, it exits 3, so a script can try the other app:
+If the app fails or is signed out, `jethro agent` says so and exits 1.
+
+If the app hit a usage limit, `jethro agent` exits 3. When a scheduled run also exits 3, as a script with `set -e` does, it counts as failed, and Jethro runs the job again a minute after the limit resets. The script starts over, so one that shouldn't repeat what it already did checks for that, or exits 1 to stay failed. Until then, the job doesn't run when it comes due. If the app didn't say when its limit resets, the job waits for its next time as usual.
+
+A script can also try the other app:
 
 ```sh
 jethro agent claude news/write.md || {

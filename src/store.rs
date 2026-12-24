@@ -9,7 +9,10 @@ use crate::error::{Error, Result};
 use crate::time;
 
 const OLDEST: i64 = 3;
-const MIGRATIONS: [&str; 1] = [include_str!("../migrations/0003-schema.sql")];
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../migrations/0003-schema.sql"),
+    include_str!("../migrations/0004-limit-resets.sql"),
+];
 const RUN: &str =
     "SELECT id, job, due_at, started_at, finished_at, folder, log, result, summary FROM runs";
 
@@ -184,7 +187,8 @@ impl Store {
                 "INSERT INTO runs (job, due_at) SELECT ?1, ?2
                  WHERE NOT EXISTS (
                    SELECT 1 FROM runs WHERE job = ?1 AND due_at IS NOT NULL AND started_at IS NULL
-                 )",
+                 )
+                 ON CONFLICT (job, due_at) DO NOTHING",
                 params![job, time::stamp(*at)],
             )?;
         }
@@ -222,6 +226,30 @@ impl Store {
                 finished.summary
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn first_limit_reset(&self, run: i64) -> Result<Option<DateTime<Utc>>> {
+        Ok(self.conn.query_row(
+            "SELECT min(limit_resets_at) FROM agents WHERE run_id = ?1",
+            [run],
+            |row| moment(row, 0),
+        )?)
+    }
+
+    pub fn run_again(&self, job: &str, at: DateTime<Utc>) -> Result<()> {
+        let at = time::stamp(at);
+        let postponed = self.conn.execute(
+            "UPDATE runs SET due_at = ?2
+             WHERE job = ?1 AND due_at IS NOT NULL AND started_at IS NULL",
+            params![job, at],
+        )?;
+        if postponed == 0 {
+            self.conn.execute(
+                "INSERT INTO runs (job, due_at) VALUES (?1, ?2)",
+                params![job, at],
+            )?;
+        }
         Ok(())
     }
 
@@ -283,17 +311,24 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn finish_agent(&self, agent: i64, model: Option<&str>, reply: &Reply) -> Result<()> {
+    pub fn finish_agent(
+        &self,
+        agent: i64,
+        model: Option<&str>,
+        reply: &Reply,
+        limit_resets: Option<DateTime<Utc>>,
+    ) -> Result<()> {
         self.conn.execute(
             "UPDATE agents SET model = ?2, conversation = ?3, input_tokens = ?4, cached_tokens = ?5,
-               output_tokens = ?6 WHERE id = ?1",
+               output_tokens = ?6, limit_resets_at = ?7 WHERE id = ?1",
             params![
                 agent,
                 model,
                 reply.conversation,
                 reply.input_tokens,
                 reply.cached_tokens,
-                reply.output_tokens
+                reply.output_tokens,
+                limit_resets.map(time::stamp)
             ],
         )?;
         Ok(())
@@ -398,6 +433,27 @@ fn read_run(row: &Row) -> rusqlite::Result<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upgrade_keeps_the_runs_already_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jethro.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(MIGRATIONS[0]).unwrap();
+        old.execute_batch(
+            "INSERT INTO runs (job, started_at, finished_at, folder, log, result, summary)
+             VALUES ('brief', '2026-01-05T00:00:00Z', '2026-01-05T00:01:00Z', '/f', '/l', 'ok', 'Fine');
+             INSERT INTO agents (run_id, app) VALUES (1, 'claude');
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            let run = store.last_started("brief").unwrap().unwrap();
+            assert_eq!(run.finished.unwrap().summary, "Fine");
+            assert_eq!(store.first_limit_reset(run.id).unwrap(), None);
+        }
+    }
 
     #[test]
     fn refuses_a_database_it_cannot_read() {

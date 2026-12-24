@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use clap::ValueEnum;
 
 use crate::error::Error;
+use crate::time;
 
 mod claude;
 mod codex;
@@ -42,6 +45,7 @@ pub struct Reply {
     pub cached_tokens: i64,
     pub output_tokens: i64,
     pub complaint: Option<String>,
+    pub limit_resets: Option<DateTime<Utc>>,
 }
 
 impl App {
@@ -73,15 +77,29 @@ impl App {
         }
     }
 
-    pub fn explain(self, complaint: &str) -> Error {
+    pub fn explain(
+        self,
+        complaint: &str,
+        resets: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+        zone: Tz,
+    ) -> Error {
         let title = self.title();
         let lower = complaint.to_lowercase();
         let says = |signs: &[&str]| signs.iter().any(|sign| lower.contains(sign));
-        if says(&LIMIT_SIGNS) {
-            return Error::UsageLimit(match reset(complaint) {
-                Some(when) => format!("{title} hit its usage limit, which resets {when}."),
+        let hit_its_limit = lower
+            .split_once("hit your ")
+            .is_some_and(|(_, rest)| rest.contains("limit"));
+        if resets.is_some() || hit_its_limit || says(&LIMIT_SIGNS) {
+            let resets = resets.or_else(|| said_reset(complaint, now, zone));
+            let message = match resets {
+                Some(at) => format!(
+                    "{title} hit its usage limit, which resets {}.",
+                    time::spoken(at, zone)
+                ),
                 None => format!("{title} hit its usage limit."),
-            });
+            };
+            return Error::UsageLimit { message, resets };
         }
         if says(&SIGNED_OUT_SIGNS) {
             let sign_in = match self {
@@ -96,9 +114,7 @@ impl App {
     }
 }
 
-const LIMIT_SIGNS: [&str; 6] = [
-    "hit your limit",
-    "hit your usage limit",
+const LIMIT_SIGNS: [&str; 4] = [
     "usage limit",
     "limit reached",
     "limit will reset",
@@ -114,21 +130,12 @@ const SIGNED_OUT_SIGNS: [&str; 7] = [
     "401 unauthorized",
 ];
 
-fn reset(text: &str) -> Option<String> {
+fn said_reset(text: &str, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
     let lower = text.to_ascii_lowercase();
     ["try again at ", "resets at ", "reset at ", "resets "]
         .iter()
         .find_map(|lead| lower.rfind(lead).map(|at| at + lead.len()))
-        .map(|start| {
-            text[start..]
-                .chars()
-                .take_while(|c| !matches!(c, '.' | '\n' | '"' | '}'))
-                .take(40)
-                .collect::<String>()
-                .trim()
-                .to_string()
-        })
-        .filter(|when| !when.is_empty())
+        .and_then(|start| time::read_moment(&text[start..], now, zone))
 }
 
 fn words(items: &[&str]) -> Vec<String> {
@@ -158,21 +165,49 @@ mod tests {
 
     #[test]
     fn explains_limits_and_lost_sign_ins() {
-        let limit = |text: &str| Error::UsageLimit(text.to_string());
+        let zone = chrono_tz::America::Chicago;
+        let now = time::parse("2026-12-24T14:05:00Z").unwrap();
+        let explain = |app: App, text: &str| app.explain(text, None, now, zone);
+        let limit = |message: &str, resets: &str| Error::UsageLimit {
+            message: message.to_string(),
+            resets: time::parse(resets),
+        };
+        for text in ["limit", "session limit", "weekly limit"] {
+            assert_eq!(
+                explain(
+                    App::Claude,
+                    &format!("You've hit your {text} · resets 3am (America/Chicago)")
+                ),
+                limit(
+                    "Claude Code hit its usage limit, which resets Fri Dec 25, 3:00 AM.",
+                    "2026-12-25T09:00:00Z"
+                )
+            );
+        }
         assert_eq!(
-            App::Claude.explain("You've hit your limit · resets 3am (America/Chicago)"),
-            limit("Claude Code hit its usage limit, which resets 3am (America/Chicago).")
+            explain(App::Codex, "Usage limit reached. Try again at 4:05 PM."),
+            limit(
+                "Codex hit its usage limit, which resets Thu Dec 24, 4:05 PM.",
+                "2026-12-24T22:05:00Z"
+            )
         );
         assert_eq!(
-            App::Codex.explain("Usage limit reached. Try again at 4:05 PM."),
-            limit("Codex hit its usage limit, which resets 4:05 PM.")
+            explain(App::Codex, "You've hit your usage limit."),
+            limit("Codex hit its usage limit.", "")
         );
         assert_eq!(
-            App::Codex.explain("Error: Not logged in"),
+            App::Claude.explain("", time::parse("2026-12-28T16:00:00Z"), now, zone),
+            limit(
+                "Claude Code hit its usage limit, which resets Mon Dec 28, 10:00 AM.",
+                "2026-12-28T16:00:00Z"
+            )
+        );
+        assert_eq!(
+            explain(App::Codex, "Error: Not logged in"),
             Error::failed("Codex is signed out. Run `codex login`.")
         );
         assert_eq!(
-            App::Claude.explain("no such\nmodel"),
+            explain(App::Claude, "no such\nmodel"),
             Error::failed("Claude Code failed: no such model")
         );
     }

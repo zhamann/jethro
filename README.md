@@ -67,7 +67,7 @@ Your script isn't sandboxed. Treat what an agent wrote as text to check or publi
 
 ## How it compares
 
-**Cron or launchd with `claude -p`** starts an agent on time, and the rest is yours to build. Jethro adds the sandbox, a run that catches up after the computer slept, no job overlapping itself, and a record of every run with the tokens it used.
+**Cron or launchd with `claude -p`** starts an agent on time, and the rest is yours to build. Jethro adds the sandbox, a run that catches up after the computer slept, no job overlapping itself, another try once a usage limit resets, and a record of every run with the tokens it used.
 
 **Scheduled tasks in the [Claude](https://code.claude.com/docs/en/desktop-scheduled-tasks) and [ChatGPT](https://developers.openai.com/codex/app/automations) desktop apps** are quicker to set up, and the better choice for a prompt you'd like repeated. Jethro is for work that's part script and part agent, and it can move between Claude Code and Codex.
 

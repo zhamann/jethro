@@ -470,6 +470,52 @@ fn agents_never_get_the_home_or_data_folder() {
 }
 
 #[test]
+fn a_job_that_hits_a_usage_limit_runs_again_when_it_resets() {
+    let bench = Bench::installed(
+        "on_failure = \"bin/alert\"\n[brief]\nschedule = \"every 60m\"\nrun = \"echo ran >> runs; echo hi | jethro agent claude\"\n[gives-up]\nschedule = \"every 60m\"\nrun = \"echo hi | jethro agent claude || exit 1\"\n",
+    );
+    let hour_from_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    bench.program(
+        "home/.local/bin/claude",
+        &format!(
+            "#!/bin/sh\necho '{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":{hour_from_now}}}}}'\nexit 1\n"
+        ),
+    );
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    let alerts = bench.read("home/jobs/failures.txt");
+    let alert = |job: &str| alerts.lines().find(|line| line.starts_with(job)).unwrap();
+    assert!(
+        alert("brief:").contains("hit its usage limit, which resets ")
+            && alert("brief:").contains(" brief runs again "),
+        "{alerts}"
+    );
+    assert!(!alert("gives-up:").contains("runs again"), "{alerts}");
+    assert!(bench.ok(&["history", "brief"]).starts_with("Runs again "));
+
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    assert_eq!(bench.read("home/jobs/runs"), "ran\n");
+
+    bench.program("home/.local/bin/claude", WRITER);
+    Connection::open(bench.path("data/jethro.db"))
+        .unwrap()
+        .execute(
+            "UPDATE runs SET due_at = '2026-01-06T00:00:00Z' WHERE job = 'brief' AND started_at IS NULL",
+            [],
+        )
+        .unwrap();
+    bench.ok(&["tick"]);
+    bench.ok(&["tick"]);
+    assert_eq!(bench.read("home/jobs/runs"), "ran\nran\n");
+    assert!(bench.ok(&["history", "brief"]).contains("Wrote it"));
+}
+
+#[test]
 fn an_agent_is_found_and_works_on_the_scripts_path() {
     let bench = Bench::new();
     std::fs::create_dir_all(bench.path("home/.node/bin")).unwrap();
@@ -500,13 +546,11 @@ fn an_agent_says_why_it_failed_and_works_only_inside_a_job() {
     );
     bench.program(
         "home/.local/bin/codex",
-        "#!/bin/sh\necho '{\"type\":\"turn.failed\",\"error\":{\"message\":\"You have hit your usage limit. Try again at 4:05 PM.\"}}'\nexit 1\n",
+        "#!/bin/sh\necho '{\"type\":\"turn.failed\",\"error\":{\"message\":\"You have hit your usage limit.\"}}'\nexit 1\n",
     );
     let error = bench.fails(&["run", "brief"]);
-    assert_eq!(
-        error.trim_end(),
-        "brief failed: Codex hit its usage limit, which resets 4:05 PM."
-    );
+    assert_eq!(error.trim_end(), "brief failed: Codex hit its usage limit.");
+    assert!(!bench.ok(&["history", "brief"]).contains("Runs again"));
     bench.write(
         "home/jobs/jobs.toml",
         "[brief]\nschedule = \"every 60m\"\nrun = \"echo hello | jethro agent codex; echo exited $?\"\n",

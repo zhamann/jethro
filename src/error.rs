@@ -1,11 +1,18 @@
 use std::fmt;
 
+use chrono::{DateTime, Utc};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Usage(String),
     Failed(String),
-    UsageLimit(String),
+    UsageLimit {
+        message: String,
+        resets: Option<DateTime<Utc>>,
+    },
 }
+
+pub const USAGE_LIMIT_CODE: u8 = 3;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -22,7 +29,7 @@ impl Error {
         match self {
             Self::Usage(_) => 2,
             Self::Failed(_) => 1,
-            Self::UsageLimit(_) => 3,
+            Self::UsageLimit { .. } => USAGE_LIMIT_CODE,
         }
     }
 }
@@ -30,7 +37,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(message) | Self::Failed(message) | Self::UsageLimit(message) => {
+            Self::Usage(message) | Self::Failed(message) | Self::UsageLimit { message, .. } => {
                 f.write_str(message)
             }
         }

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 
 use crate::cleanup;
 use crate::context::Context;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, USAGE_LIMIT_CODE, sentence};
 use crate::jobs::{Job, Jobs};
 use crate::lock::Lock;
 use crate::process::{self, Ended, Spec};
@@ -16,6 +16,7 @@ use crate::time;
 
 const GRACE: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(100);
+const AFTER_RESET: chrono::Duration = chrono::Duration::minutes(1);
 const ALERT_LIMIT: Duration = Duration::from_secs(10 * 60);
 const SUMMARY: usize = 500;
 const JOBS_FILE: &str = "jobs.toml";
@@ -143,12 +144,13 @@ struct Ready {
 }
 
 fn ready(context: &Context, store: &Store, jobs: &Jobs, room: usize) -> Result<Vec<Ready>> {
+    let now = context.now();
     let mut ready = Vec::new();
     for run in store.unfinished()? {
         if ready.len() == room {
             break;
         }
-        if run.due.is_none() || run.started.is_some() {
+        if run.started.is_some() || run.due.is_none_or(|due| due > now) {
             continue;
         }
         if jobs.find(&run.job).is_err() {
@@ -170,10 +172,23 @@ fn ready(context: &Context, store: &Store, jobs: &Jobs, room: usize) -> Result<V
 fn carry_out(context: &Context, jobs: &Jobs, ready: Ready) {
     let Ready { run, started, .. } = &ready;
     let result = jobs.find(&run.job).and_then(|job| {
-        let Some(finished) = execute(context, jobs, job, started, Shown::Log) else {
+        let Some((mut finished, code)) = execute(context, jobs, job, started, Shown::Log) else {
             return Ok(());
         };
-        context.store()?.finish(run.id, &finished)?;
+        let store = context.store()?;
+        if code == Some(USAGE_LIMIT_CODE.into())
+            && let Some(resets) = store.first_limit_reset(run.id)?
+        {
+            let again = resets.max(finished.at) + AFTER_RESET;
+            store.run_again(&run.job, again)?;
+            finished.summary = format!(
+                "{} {} runs again {}.",
+                sentence(&finished.summary),
+                run.job,
+                time::spoken(again, context.zone)
+            );
+        }
+        store.finish(run.id, &finished)?;
         if finished.outcome == Outcome::Failed {
             alert(context, jobs, &run.job, started, &finished);
         }
@@ -195,12 +210,14 @@ pub fn run(context: &Context, name: &str) -> Result<()> {
     })?;
     let run = store.record_by_hand(name)?;
     let started = begin(context, &store, &run)?;
-    let finished =
-        execute(context, &jobs, job, &started, Shown::Terminal).unwrap_or_else(|| Finished {
+    let finished = match execute(context, &jobs, job, &started, Shown::Terminal) {
+        Some((finished, _)) => finished,
+        None => Finished {
             at: context.now(),
             outcome: Outcome::Failed,
             summary: "Stopped".to_string(),
-        });
+        },
+    };
     store.finish(run.id, &finished)?;
     match finished.outcome {
         Outcome::Ok => Ok(()),
@@ -271,7 +288,7 @@ fn execute(
     job: &Job,
     started: &Started,
     shown: Shown,
-) -> Option<Finished> {
+) -> Option<(Finished, Option<i32>)> {
     let ended = Script {
         folder: &jobs.folder,
         command: &job.run,
@@ -283,6 +300,10 @@ fn execute(
         shown,
     }
     .run(context);
+    let code = match ended {
+        Ok(Ended::Exited(code)) => Some(code),
+        _ => None,
+    };
     let last = last_line(&started.log);
     let (outcome, summary) = match ended {
         Ok(Ended::Stopped) => return None,
@@ -301,11 +322,12 @@ fn execute(
         ),
         Err(error) => (Outcome::Failed, error.to_string()),
     };
-    Some(Finished {
+    let finished = Finished {
         at: context.now(),
         outcome,
         summary,
-    })
+    };
+    Some((finished, code))
 }
 
 fn alert(context: &Context, jobs: &Jobs, job: &str, started: &Started, finished: &Finished) {
