@@ -109,7 +109,8 @@ The agent runs in the app's own sandbox, and doesn't start if the sandbox can't.
 - can write only to the run's folder and the system's temporary folders;
 - can read only those, the folder that holds `jobs.toml`, the installed tools and what `--read` names, so keys belong outside all of them. `--read` refuses a folder that holds your home folder or Jethro's data folder;
 - can search and read the web, but has no network in its shell;
-- gets none of the script's own variables.
+- gets none of the script's own variables;
+- can't use the connectors, plugins or browser that your account or settings give the app.
 
 The script itself isn't sandboxed. It should treat what an agent wrote as text to check or publish, and never run it, because a page the agent read may have misled it.
 
