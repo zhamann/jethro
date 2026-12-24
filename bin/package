@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+tools=$PWD/dist/tools
+release=$PWD/dist/release
+rm -rf "$PWD/dist/tools" "$PWD/dist/release"
+mkdir -p "$tools" "$release"
+
+case $(uname -sm) in
+  'Linux x86_64') host=x86_64-unknown-linux-musl sum=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 ;;
+  'Darwin arm64') host=aarch64-apple-darwin sum=45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349 ;;
+  *)
+    echo "package: run this on Linux x86_64 or a Mac with Apple silicon" >&2
+    exit 1
+    ;;
+esac
+about=cargo-about-0.9.3-$host
+curl -sSfL "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$about.tar.gz" -o "$tools/about.tar.gz"
+shasum -a 256 -c - <<< "$sum  $tools/about.tar.gz"
+tar -xzf "$tools/about.tar.gz" -C "$tools"
+"$tools/$about/cargo-about" generate --locked --fail about.hbs -o "$tools/THIRD-PARTY-LICENSES.txt"
+
+while read -r platform target; do
+  folder=dist/binaries/$target
+  chmod +x "$folder/jethro"
+  cp README.md LICENSE-MIT LICENSE-APACHE "$tools/THIRD-PARTY-LICENSES.txt" "$folder/"
+  tar -czf "$release/jethro-$platform.tar.gz" -C "$folder" \
+    jethro README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt
+done << 'PLATFORMS'
+Darwin-arm64 aarch64-apple-darwin
+Darwin-x86_64 x86_64-apple-darwin
+Linux-aarch64 aarch64-unknown-linux-musl
+Linux-x86_64 x86_64-unknown-linux-musl
+PLATFORMS
+(cd "$release" && shasum -a 256 -- *.tar.gz > SHA256SUMS)
