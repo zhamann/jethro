@@ -28,7 +28,8 @@ A job's name is lowercase words joined by hyphens. `run` is a shell command, run
 | Setting | Does |
 |---|---|
 | `on_failure` | A command to run when a job fails. |
-| `limit` | How long a job may run before it's ended and counts as failed. At the top of the file it applies to every job, and a job can set its own. Without one, a stuck job holds up all the others. Time the computer spends asleep doesn't count. |
+| `at_once` | How many jobs the schedule may run at the same time. Without it, there's no limit. |
+| `limit` | How long a job may run before it's ended and counts as failed. At the top of the file it applies to every job, and a job can set its own. Without one, a stuck job never ends, so it never runs again. Time the computer spends asleep doesn't count. |
 | `keep` | How long to keep each run's files and logs. `jethro history` still lists a run after they're deleted. Without it, they're kept forever. |
 
 A length of time is a number and `s`, `m`, `h` or `d`, like `90s` or `30d`.
@@ -68,7 +69,9 @@ Tokens in are the ones the model read for the first time, cached are the ones it
 
 `jethro install` has the operating system run `jethro tick`, a hidden command, at each interval: through a launchd agent on macOS, and through a marked line in your crontab on Linux.
 
-Each tick finds the jobs that came due since the last one and runs them one at a time, in the order they came due. If a job is still running, the tick exits and leaves the rest to the next. A job that came due while the computer was asleep runs once when it wakes.
+Each tick starts the jobs that came due since the last one. They run at the same time, up to `at_once` of them, and the rest wait their turn in the order they came due. The tick lasts as long as they do and keeps checking for due jobs, and any other tick exits at once.
+
+A job never overlaps itself: if it's still running when it comes due again, it runs once more when it finishes. Different jobs can overlap, so two that change the same files need a lock between them, or `at_once = 1`. A job that came due while the computer was asleep runs once when it wakes.
 
 ## Runs
 

@@ -55,6 +55,10 @@ pub fn listen_for_stop() {
     }
 }
 
+pub fn is_stopping() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+
 pub fn run(spec: &Spec) -> Result<Ended> {
     let log = File::options().create(true).append(true).open(&spec.log)?;
     let mut shown = if spec.echo {
@@ -94,7 +98,7 @@ pub fn run(spec: &Spec) -> Result<Ended> {
             end_group(&mut child, spec.grace);
             return Ok(status.into());
         }
-        if STOP.load(Ordering::Relaxed) {
+        if is_stopping() {
             end_group(&mut child, spec.grace);
             return Ok(Ended::Stopped);
         }

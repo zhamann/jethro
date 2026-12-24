@@ -20,7 +20,7 @@ Make a folder for your jobs, and list them in `jobs.toml`. On a Mac, keep it out
 
 ```toml
 on_failure = "bin/alert"   # told when a job fails or this file breaks
-limit = "2h"               # so a stuck job can't hold up the rest
+limit = "2h"               # so a stuck job doesn't run forever
 keep = "90d"               # then a run's files and logs are deleted
 
 [weekly-brief]
@@ -67,7 +67,7 @@ Your script isn't sandboxed. Treat what an agent wrote as text to check or publi
 
 ## How it compares
 
-**Cron or launchd with `claude -p`** starts an agent on time, and the rest is yours to build. Jethro adds the sandbox, a run that catches up after the computer slept, one job at a time, and a record of every run with the tokens it used.
+**Cron or launchd with `claude -p`** starts an agent on time, and the rest is yours to build. Jethro adds the sandbox, a run that catches up after the computer slept, no job overlapping itself, and a record of every run with the tokens it used.
 
 **Scheduled tasks in the [Claude](https://code.claude.com/docs/en/desktop-scheduled-tasks) and [ChatGPT](https://developers.openai.com/codex/app/automations) desktop apps** are quicker to set up, and the better choice for a prompt you'd like repeated. Jethro is for work that's part script and part agent, and it can move between Claude Code and Codex.
 

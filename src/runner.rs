@@ -1,4 +1,6 @@
 use std::path::Path;
+use std::sync::Arc;
+use std::thread::{self, ScopedJoinHandle};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -13,6 +15,7 @@ use crate::store::{Finished, Outcome, Run, Settings, Started, Store};
 use crate::time;
 
 const GRACE: Duration = Duration::from_secs(10);
+const PAUSE: Duration = Duration::from_millis(100);
 const ALERT_LIMIT: Duration = Duration::from_secs(10 * 60);
 const SUMMARY: usize = 500;
 const JOBS_FILE: &str = "jobs.toml";
@@ -56,14 +59,46 @@ impl Script<'_> {
 }
 
 pub fn tick(context: &Context) -> Result<()> {
-    let (mut store, _) = context.installed()?;
+    let (mut store, settings) = context.installed()?;
     let Some(_lock) = Lock::take(&context.lock())? else {
         return Ok(());
     };
-    let (_, settings) = context.installed()?;
-    if !settings.is_on {
-        return Ok(());
-    }
+    let every = chrono::Duration::minutes(settings.every_minutes.into());
+    let mut checked_at = context.now();
+    let mut jobs = check(context, &mut store);
+    thread::scope(|scope| {
+        let mut running: Vec<ScopedJoinHandle<()>> = Vec::new();
+        let mut something_changed = true;
+        while !process::is_stopping() {
+            if let (true, Ok(Some(jobs))) = (something_changed, &jobs) {
+                let room = jobs.at_once.saturating_sub(running.len());
+                for ready in ready(context, &store, jobs, room)? {
+                    let jobs = Arc::clone(jobs);
+                    running.push(scope.spawn(move || carry_out(context, &jobs, ready)));
+                }
+            }
+            if running.is_empty() {
+                break;
+            }
+            thread::sleep(PAUSE);
+            let before = running.len();
+            running.retain(|run| !run.is_finished());
+            something_changed = running.len() < before;
+            if context.now() - checked_at >= every {
+                checked_at = context.now();
+                jobs = check(context, &mut store);
+                something_changed = true;
+            }
+        }
+        Ok(())
+    })
+    .and(jobs.map(|_| ()))
+}
+
+fn check(context: &Context, store: &mut Store) -> Result<Option<Arc<Jobs>>> {
+    let Some(settings) = store.settings()?.filter(|settings| settings.is_on) else {
+        return Ok(None);
+    };
     let jobs = match Jobs::load(&settings.jobs_file) {
         Ok(jobs) => jobs,
         Err(error) => {
@@ -74,13 +109,18 @@ pub fn tick(context: &Context) -> Result<()> {
         }
     };
     store.jobs_file_works(jobs.on_failure.as_deref())?;
-    for (run, started, finished) in close_unfinished(context, &store)? {
+    for (run, started, finished) in close_cut_off(context, store)? {
         if run.due.is_some() {
             alert(context, &jobs, &run.job, &started, &finished);
         }
     }
     if let Some(keep) = jobs.keep {
-        cleanup::delete_older_than(context, keep);
+        let unfinished = store.unfinished()?;
+        let in_use: Vec<Started> = unfinished
+            .into_iter()
+            .filter_map(|run| run.started)
+            .collect();
+        cleanup::delete_older_than(context, keep, &in_use);
     }
     let now = context.now();
     let mut due: Vec<(DateTime<Utc>, String)> = jobs
@@ -92,25 +132,67 @@ pub fn tick(context: &Context) -> Result<()> {
         })
         .collect();
     due.sort();
-    for run in store.record_due(&due, now)? {
-        let job = jobs.find(&run.job)?;
-        let started = begin(context, &store, &run)?;
-        let Some(finished) = execute(context, &jobs, job, &started, Shown::Log) else {
+    store.record_due(&due, now)?;
+    Ok(Some(Arc::new(jobs)))
+}
+
+struct Ready {
+    run: Run,
+    started: Started,
+    _lock: Lock,
+}
+
+fn ready(context: &Context, store: &Store, jobs: &Jobs, room: usize) -> Result<Vec<Ready>> {
+    let mut ready = Vec::new();
+    for run in store.unfinished()? {
+        if ready.len() == room {
             break;
-        };
-        store.finish(run.id, &finished)?;
-        if finished.outcome == Outcome::Failed {
-            alert(context, &jobs, &run.job, &started, &finished);
         }
+        if run.due.is_none() || run.started.is_some() {
+            continue;
+        }
+        if jobs.find(&run.job).is_err() {
+            store.forget(run.id)?;
+            continue;
+        }
+        let Some(lock) = Lock::take(&context.job_lock(&run.job))? else {
+            continue;
+        };
+        ready.push(Ready {
+            started: begin(context, store, &run)?,
+            run,
+            _lock: lock,
+        });
     }
-    Ok(())
+    Ok(ready)
+}
+
+fn carry_out(context: &Context, jobs: &Jobs, ready: Ready) {
+    let Ready { run, started, .. } = &ready;
+    let result = jobs.find(&run.job).and_then(|job| {
+        let Some(finished) = execute(context, jobs, job, started, Shown::Log) else {
+            return Ok(());
+        };
+        context.store()?.finish(run.id, &finished)?;
+        if finished.outcome == Outcome::Failed {
+            alert(context, jobs, &run.job, started, &finished);
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        eprintln!("Couldn't record a run of {}: {error}", run.job);
+    }
 }
 
 pub fn run(context: &Context, name: &str) -> Result<()> {
     let (store, settings) = context.installed()?;
     let jobs = Jobs::load(&settings.jobs_file)?;
     let job = jobs.find(name)?;
-    let _lock = take_lock(context)?;
+    let _lock = Lock::take(&context.job_lock(name))?.ok_or_else(|| {
+        Error::failed(format!(
+            "{name} is already running. Try again when it finishes."
+        ))
+    })?;
     let run = store.record_by_hand(name)?;
     let started = begin(context, &store, &run)?;
     let finished =
@@ -129,23 +211,28 @@ pub fn run(context: &Context, name: &str) -> Result<()> {
     }
 }
 
-pub fn take_lock(context: &Context) -> Result<Lock> {
-    Lock::take(&context.lock())?.ok_or_else(|| {
-        Error::failed("A job is running. `jethro status` shows which. Try again when it finishes.")
-    })
-}
-
-pub fn close_unfinished(context: &Context, store: &Store) -> Result<Vec<(Run, Started, Finished)>> {
+pub fn close_cut_off(context: &Context, store: &Store) -> Result<Vec<(Run, Started, Finished)>> {
     let mut closed = Vec::new();
-    for mut run in store.unfinished()? {
-        let (started, summary) = match run.started.take() {
-            Some(started) => (started, "Cut off before it finished"),
-            None => (begin(context, store, &run)?, "Never started"),
+    for run in store.unfinished()? {
+        if run.due.is_some() && run.started.is_none() {
+            continue;
+        }
+        let Some(_lock) = Lock::take(&context.job_lock(&run.job))? else {
+            continue;
+        };
+        // WARNING: the run may have finished before its lock was free, so read it again.
+        let mut run = store.run(run.id)?;
+        if run.finished.is_some() {
+            continue;
+        }
+        let Some(started) = run.started.take() else {
+            store.forget(run.id)?;
+            continue;
         };
         let finished = Finished {
             at: context.now(),
             outcome: Outcome::Failed,
-            summary: summary.to_string(),
+            summary: "Cut off before it finished".to_string(),
         };
         store.finish(run.id, &finished)?;
         closed.push((run, started, finished));

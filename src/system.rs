@@ -32,7 +32,9 @@ pub fn install(context: &Context, path: &Path, every_minutes: u32) -> Result<Str
         .recursive(true)
         .mode(0o700)
         .create(context.logs())?;
-    let _lock = runner::take_lock(context)?;
+    let _lock = Lock::take(&context.lock())?.ok_or_else(|| {
+        Error::failed("Jobs are running. `jethro status` shows which. Try again when they finish.")
+    })?;
     let store = context.store()?;
     store.install(
         &file,
@@ -51,20 +53,41 @@ pub fn install(context: &Context, path: &Path, every_minutes: u32) -> Result<Str
     ))
 }
 
+fn locks(context: &Context) -> Result<Vec<PathBuf>> {
+    let mut locks = vec![context.lock()];
+    if context.job_locks().is_dir() {
+        for lock in std::fs::read_dir(context.job_locks())? {
+            locks.push(lock?.path());
+        }
+    }
+    Ok(locks)
+}
+
 pub fn uninstall(context: &Context) -> Result<String> {
     let (store, _) = context.installed()?;
     store.turn_off()?;
     Scheduler::here(context).turn_off()?;
-    if let Some(pid) = Lock::holder(&context.lock())? {
-        // WARNING: the pid comes from a lock that is still held, so it names a live Jethro.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+    let locks = locks(context)?;
+    for lock in &locks {
+        if let Some(pid) = Lock::holder(lock)? {
+            // WARNING: the pid comes from a lock that is still held, so it names a live Jethro.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
     }
-    let Some(_lock) = wait_for(|| Lock::take(&context.lock()).transpose()).transpose()? else {
-        return Err(Error::failed(
-            "The schedule is off, but the running job hasn't ended.",
-        ));
-    };
-    runner::close_unfinished(context, &store)?;
+    for lock in &locks {
+        if wait_for(|| Lock::take(lock).transpose())
+            .transpose()?
+            .is_none()
+        {
+            return Err(Error::failed(
+                "The schedule is off, but a running job hasn't ended.",
+            ));
+        }
+    }
+    runner::close_cut_off(context, &store)?;
+    for run in store.unfinished()? {
+        store.forget(run.id)?;
+    }
     Ok("The schedule is off.".to_string())
 }
 

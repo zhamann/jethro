@@ -175,21 +175,22 @@ impl Store {
         &mut self,
         due: &[(DateTime<Utc>, String)],
         now: DateTime<Utc>,
-    ) -> Result<Vec<Run>> {
+    ) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut ids = Vec::new();
         for (at, job) in due {
             tx.execute(
-                "INSERT INTO runs (job, due_at) VALUES (?1, ?2)",
+                "INSERT INTO runs (job, due_at) SELECT ?1, ?2
+                 WHERE NOT EXISTS (
+                   SELECT 1 FROM runs WHERE job = ?1 AND due_at IS NOT NULL AND started_at IS NULL
+                 )",
                 params![job, time::stamp(*at)],
             )?;
-            ids.push(tx.last_insert_rowid());
         }
         tx.execute("UPDATE settings SET checked_at = ?1", [time::stamp(now)])?;
         tx.commit()?;
-        ids.into_iter().map(|id| self.run(id)).collect()
+        Ok(())
     }
 
     pub fn record_by_hand(&self, job: &str) -> Result<Run> {
@@ -224,7 +225,15 @@ impl Store {
         Ok(())
     }
 
-    fn run(&self, id: i64) -> Result<Run> {
+    pub fn forget(&self, run: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM runs WHERE id = ?1 AND started_at IS NULL",
+            [run],
+        )?;
+        Ok(())
+    }
+
+    pub fn run(&self, id: i64) -> Result<Run> {
         Ok(self
             .conn
             .query_row(&format!("{RUN} WHERE id = ?1"), [id], read_run)?)
@@ -242,7 +251,15 @@ impl Store {
     }
 
     pub fn unfinished(&self) -> Result<Vec<Run>> {
-        self.runs("WHERE finished_at IS NULL ORDER BY id", [])
+        self.runs("WHERE finished_at IS NULL ORDER BY due_at, id", [])
+    }
+
+    pub fn last_started(&self, job: &str) -> Result<Option<Run>> {
+        let latest = self.runs(
+            "WHERE job = ?1 AND started_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [job],
+        )?;
+        Ok(latest.into_iter().next())
     }
 
     pub fn history(&self, job: &str, most: u32) -> Result<Vec<Run>> {

@@ -50,6 +50,9 @@ impl Drop for Lock {
 }
 
 fn open(path: &Path) -> Result<File> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     Ok(File::options()
         .create(true)
         .truncate(false)
