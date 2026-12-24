@@ -109,19 +109,25 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
     })?;
     let mut reply = call.app.read(&process::tail(&transcript, usize::MAX));
     let model = reply.model.take().or_else(|| call.model.clone());
-    store.finish_agent(agent, model.as_deref(), &reply)?;
-
-    let title = call.app.title();
-    match (ended, reply.answer) {
+    let result = match (ended, reply.answer.take()) {
         (Ended::Exited(0), Some(answer)) => Ok(answer),
-        (Ended::Stopped, _) => Err(Error::failed(format!("{title} was stopped."))),
+        (Ended::Stopped, _) => Err(Error::failed(format!("{} was stopped.", call.app.title()))),
         _ => {
             let complaint = reply
                 .complaint
+                .take()
                 .unwrap_or_else(|| process::tail(&transcript, 2_000));
-            Err(call.app.explain(&complaint))
+            Err(call
+                .app
+                .explain(&complaint, reply.limit_resets, context.now(), context.zone))
         }
-    }
+    };
+    let resets = match &result {
+        Err(Error::UsageLimit { resets, .. }) => *resets,
+        _ => None,
+    };
+    store.finish_agent(agent, model.as_deref(), &reply, resets)?;
+    result
 }
 
 fn instructions(context: &Context, files: &[PathBuf]) -> Result<String> {

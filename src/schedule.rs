@@ -1,5 +1,7 @@
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Offset, TimeZone, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
 use chrono_tz::Tz;
+
+use crate::time::wall_clock;
 
 const DAYS: [(&str, Weekday); 7] = [
     ("Mon", Weekday::Mon),
@@ -110,21 +112,6 @@ fn every_floor(now: DateTime<Utc>, interval: Duration) -> DateTime<Utc> {
     let since = (now - epoch()).num_seconds();
     let step = interval.num_seconds();
     epoch() + Duration::seconds(since.div_euclid(step) * step)
-}
-
-fn wall_clock(zone: Tz, local: chrono::NaiveDateTime) -> DateTime<Utc> {
-    match zone.from_local_datetime(&local) {
-        chrono::LocalResult::Single(at) => at.with_timezone(&Utc),
-        chrono::LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
-        chrono::LocalResult::None => {
-            let before = zone
-                .from_local_datetime(&(local - Duration::hours(3)))
-                .earliest()
-                .map(|at| at.offset().fix())
-                .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
-            (local - before).and_utc()
-        }
-    }
 }
 
 type Days = Result<(Vec<Weekday>, Option<u32>), ()>;

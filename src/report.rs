@@ -1,5 +1,6 @@
-use chrono::Duration;
-use chrono_tz::Tz;
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Duration, Utc};
 
 use crate::context::Context;
 use crate::error::Result;
@@ -25,21 +26,26 @@ pub fn status(context: &Context) -> Result<String> {
     } else {
         format!("The schedule is off. `jethro install {file}` turns it on.")
     }];
-    let waiting: Vec<String> = store
+    let waiting: BTreeMap<String, DateTime<Utc>> = store
         .unfinished()?
         .into_iter()
         .filter(|run| run.started.is_none())
-        .map(|run| run.job)
+        .filter_map(|run| Some((run.job, run.due?)))
         .collect();
     let mut rows = vec![["JOB", "LAST RUN", "RESULT", "NEXT RUN", "SUMMARY"].map(String::from)];
     for job in &jobs.jobs {
         let last = store.last_started(&job.name)?;
         let busy = is_busy(context, &job.name)?;
         let started = last.as_ref().and_then(|run| run.started.as_ref());
-        let next = job
-            .schedule
-            .next_due(now, context.zone)
-            .filter(|_| settings.is_on);
+        let next = match waiting.get(&job.name) {
+            Some(due) if *due <= now => "waiting".to_string(),
+            Some(due) => spoken(*due, context.zone),
+            None => job
+                .schedule
+                .next_due(now, context.zone)
+                .filter(|_| settings.is_on)
+                .map_or("-".to_string(), |at| spoken(at, context.zone)),
+        };
         let summary = last
             .as_ref()
             .and_then(|run| run.finished.as_ref())
@@ -50,11 +56,7 @@ pub fn status(context: &Context) -> Result<String> {
             started.map_or("never".to_string(), |run| spoken(run.at, context.zone)),
             last.as_ref()
                 .map_or(String::new(), |run| result(run, busy).to_string()),
-            if waiting.contains(&job.name) {
-                "waiting".to_string()
-            } else {
-                next.map_or("-".to_string(), |at| spoken(at, context.zone))
-            },
+            next,
             summary,
         ]);
     }
@@ -73,7 +75,7 @@ pub fn history(context: &Context, name: &str) -> Result<String> {
     let busy = is_busy(context, name)?;
     let mut entries = Vec::new();
     for run in &runs {
-        entries.push(entry(run, &store.agents(run.id)?, busy, context.zone));
+        entries.push(entry(context, run, &store.agents(run.id)?, busy));
     }
     Ok(entries.join("\n\n"))
 }
@@ -108,9 +110,13 @@ pub fn usage(context: &Context, days: u32) -> Result<String> {
     Ok([vec![heading], aligned(&rows)].concat().join("\n"))
 }
 
-fn entry(run: &Run, agents: &[Agent], busy: bool, zone: Tz) -> String {
+fn entry(context: &Context, run: &Run, agents: &[Agent], busy: bool) -> String {
+    let zone = context.zone;
     let Some(started) = &run.started else {
-        return "Waiting to start".to_string();
+        return match run.due.filter(|due| *due > context.now()) {
+            Some(due) => format!("Runs again {}", spoken(due, zone)),
+            None => "Waiting to start".to_string(),
+        };
     };
     let mut heading = format!("{}  {}", spoken(started.at, zone), result(run, busy));
     let mut lines = Vec::new();

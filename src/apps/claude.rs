@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use chrono::DateTime;
 use serde_json::{Value, json};
 
 use super::{Reply, Session, Start, shown, words};
@@ -80,6 +81,14 @@ pub fn read(transcript: &str) -> Reply {
         let text = |key: &str| event[key].as_str().map(str::to_string);
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => reply.model = text("model"),
+            Some("rate_limit_event") => {
+                let limit = &event["rate_limit_info"];
+                let stops_work = limit["status"] == "rejected" && limit["isUsingOverage"] != true;
+                reply.limit_resets = limit["resetsAt"]
+                    .as_i64()
+                    .filter(|_| stops_work)
+                    .and_then(|at| DateTime::from_timestamp(at, 0));
+            }
             Some("result") => {
                 let usage = |key: &str| event["usage"][key].as_i64().unwrap_or(0);
                 reply.conversation = text("session_id");
@@ -181,10 +190,24 @@ mod tests {
                 cached_tokens: 400,
                 output_tokens: 5,
                 complaint: None,
+                limit_resets: None,
             }
         );
         let failed = read(r#"{"type":"result","is_error":true,"result":"You've hit your limit"}"#);
         assert_eq!(failed.answer, None);
         assert_eq!(failed.complaint.as_deref(), Some("You've hit your limit"));
+    }
+
+    #[test]
+    fn reads_when_a_reached_limit_resets() {
+        let event = |status: &str, overage: bool| {
+            format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":1798134000,"rateLimitType":"five_hour","isUsingOverage":{overage}}}}}"#
+            )
+        };
+        let at = DateTime::from_timestamp(1_798_134_000, 0);
+        assert_eq!(read(&event("rejected", false)).limit_resets, at);
+        assert_eq!(read(&event("rejected", true)).limit_resets, None);
+        assert_eq!(read(&event("allowed", false)).limit_resets, None);
     }
 }
