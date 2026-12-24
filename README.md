@@ -16,7 +16,7 @@ cargo install jethro
 
 ## A first job
 
-Make a folder for your jobs, and list them in `jobs.toml`:
+Make a folder for your jobs, and list them in `jobs.toml`. On a Mac, keep it out of Documents, Desktop and Downloads, which scheduled jobs can't read.
 
 ```toml
 on_failure = "bin/alert"   # told when a job fails or this file breaks

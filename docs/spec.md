@@ -74,6 +74,8 @@ Each tick finds the jobs that came due since the last one and runs them one at a
 
 Every script gets the same small environment, whether the schedule or a person started it, so a job that works when you try it also works at night: `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, a `PATH` of the folder Jethro is in, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the system folders, `JETHRO_JOB` with the job's name, and `JETHRO_RUN` with the path of a new folder for this run's files.
 
+The exception is macOS's protected folders: a scheduled job can't read `~/Documents`, `~/Desktop` or `~/Downloads`, though the same job may when you run it from your terminal. Keep the jobs folder, and the files your jobs use, somewhere else.
+
 Exit code 0 means the run worked, and anything else means it failed. The last line it printed is its summary. Anything it left running is ended with it.
 
 Jethro's data folder is `~/Library/Application Support/jethro` on macOS and `~/.local/share/jethro` on Linux, or `--data DIR`. It holds a SQLite database of runs, each run's folder at `runs/NAME/YYYYMMDD-HHMMSS`, and each run's log, which is kept where agents can't write.
