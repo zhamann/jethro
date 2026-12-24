@@ -109,7 +109,7 @@ The name comes from Jethro's advice to Moses in Exodus 18:22: "Let them judge th
 
 ## Author
 
-Built by [Zac Hamann](https://zhamann.com), with a [write-up](https://zhamann.com/projects/jethro/) of how it's built. Zac also makes [yehi](https://github.com/zhamann/yehi), which renders video from JSON on the GPU, [beka](https://github.com/zhamann/beka), which keeps household finances for an AI agent, and [manna](https://github.com/zhamann/manna), a self-hosted recipe app.
+Built by [Zac Hamann](https://zhamann.com), with a [write-up](https://zhamann.com/projects/jethro/) of how it's built. Zac also makes [goshen](https://github.com/zhamann/goshen), which deploys web apps to your own server, [yehi](https://github.com/zhamann/yehi), which renders video from JSON on the GPU, [beka](https://github.com/zhamann/beka), which keeps household finances for an AI agent, and [manna](https://github.com/zhamann/manna), a self-hosted recipe app.
 
 ## License
 
