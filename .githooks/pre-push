@@ -5,4 +5,6 @@ while read -r _ local_sha _; do
 done
 [ -n "$pushes_commits" ] || exit 0
 
+# WARNING: a push from a worktree sets GIT_DIR, which would point the tests' git commands at this repo.
+unset GIT_DIR
 exec bin/verify
