@@ -1,6 +1,7 @@
 use serde_json::Value;
 
-use super::{Reply, Session, Start, shown, words};
+use super::{Facts, Reply, Session, Start, events, flag, shown, words};
+use crate::store::Tokens;
 
 // WARNING: these act through the user's account, plugins, browser or screen, which the sandbox doesn't cover. Codex turns them on by default and gives each release more.
 const OUTSIDE_THE_SANDBOX: [&str; 10] = [
@@ -15,34 +16,37 @@ const OUTSIDE_THE_SANDBOX: [&str; 10] = [
     "remote_plugin",
     "tool_suggest",
 ];
-pub const SIGN_IN: &str = "codex login";
 
-pub fn arguments(start: &Start) -> Vec<String> {
+pub const FACTS: Facts = Facts {
+    name: "codex",
+    title: "Codex",
+    sign_in: "codex login",
+    arguments,
+    read,
+};
+
+fn arguments(start: &Start) -> Vec<String> {
     let sandbox = start.sandbox;
-    let mut filesystem = vec![
+    let work = shown(&sandbox.work);
+    let readable = sandbox.readable.iter().map(|path| (shown(path), "read"));
+    let hidden = sandbox.hidden.iter().map(|path| (shown(path), "deny"));
+    let filesystem: Vec<String> = [
         (":minimal".to_string(), "read"),
         (":tmpdir".to_string(), "write"),
-    ];
-    for path in &sandbox.readable {
-        filesystem.push((shown(path), "read"));
-    }
-    for path in &sandbox.hidden {
-        filesystem.push((shown(path), "deny"));
-    }
-    filesystem.push((shown(&sandbox.work), "write"));
-    let mut args = words(&[
-        "exec",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--skip-git-repo-check",
-        "--json",
-        "-C",
-    ]);
-    args.push(shown(&sandbox.work));
+    ]
+    .into_iter()
+    .chain(readable)
+    .chain(hidden)
+    .chain([(work.clone(), "write")])
+    .map(|(path, access)| format!("{}={}", quoted(&path), quoted(access)))
+    .collect();
     let web = if start.web { "live" } else { "disabled" };
     let mut settings = vec![
         format!("default_permissions={}", quoted("jethro")),
-        format!("permissions.jethro.filesystem={}", table(&filesystem)),
+        format!(
+            "permissions.jethro.filesystem={{{}}}",
+            filesystem.join(", ")
+        ),
         "permissions.jethro.network.enabled=false".to_string(),
         format!("approval_policy={}", quoted("never")),
         format!("web_search={}", quoted(web)),
@@ -52,12 +56,17 @@ pub fn arguments(start: &Start) -> Vec<String> {
     if let Some(effort) = start.effort {
         settings.push(format!("model_reasoning_effort={}", quoted(effort)));
     }
-    for setting in settings {
-        args.extend(["-c".to_string(), setting]);
-    }
-    if let Some(model) = start.model {
-        args.extend(words(&["-m", model]));
-    }
+    let mut args = words(&[
+        "exec",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--json",
+        "-C",
+        &work,
+    ]);
+    args.extend(settings.iter().flat_map(|setting| words(&["-c", setting])));
+    args.extend(flag("-m", start.model));
     match start.session {
         Session::Single => args.push("--ephemeral".to_string()),
         Session::New => {}
@@ -67,12 +76,9 @@ pub fn arguments(start: &Start) -> Vec<String> {
     args
 }
 
-pub fn read(transcript: &str) -> Reply {
+fn read(transcript: &str) -> Reply {
     let mut reply = Reply::default();
-    for event in transcript
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
+    for event in events(transcript) {
         let text = |value: &Value| value.as_str().map(str::to_string);
         match event["type"].as_str() {
             Some("thread.started") => reply.conversation = text(&event["thread_id"]),
@@ -81,9 +87,12 @@ pub fn read(transcript: &str) -> Reply {
             }
             Some("turn.completed") => {
                 let usage = |key: &str| event["usage"][key].as_i64().unwrap_or(0);
-                reply.cached_tokens = usage("cached_input_tokens");
-                reply.input_tokens = usage("input_tokens") - reply.cached_tokens;
-                reply.output_tokens = usage("output_tokens");
+                let cached = usage("cached_input_tokens");
+                reply.tokens = Tokens {
+                    input: usage("input_tokens") - cached,
+                    cached,
+                    output: usage("output_tokens"),
+                };
             }
             Some("error") => reply.complaint = text(&event["message"]),
             Some("turn.failed") => reply.complaint = text(&event["error"]["message"]),
@@ -95,14 +104,6 @@ pub fn read(transcript: &str) -> Reply {
 
 fn quoted(text: &str) -> String {
     toml::Value::String(text.to_string()).to_string()
-}
-
-fn table(entries: &[(String, &str)]) -> String {
-    let items: Vec<String> = entries
-        .iter()
-        .map(|(key, value)| format!("{}={}", quoted(key), quoted(value)))
-        .collect();
-    format!("{{{}}}", items.join(", "))
 }
 
 #[cfg(test)]
@@ -159,10 +160,12 @@ mod tests {
         let reply = read(transcript);
         assert_eq!(reply.answer.as_deref(), Some("Done"));
         assert_eq!(reply.conversation.as_deref(), Some("t1"));
-        assert_eq!(
-            (reply.input_tokens, reply.cached_tokens, reply.output_tokens),
-            (5, 4, 2)
-        );
+        let tokens = Tokens {
+            input: 5,
+            cached: 4,
+            output: 2,
+        };
+        assert_eq!(reply.tokens, tokens);
         let failed = read(r#"{"type":"turn.failed","error":{"message":"usage limit reached"}}"#);
         assert_eq!(failed.complaint.as_deref(), Some("usage limit reached"));
     }
