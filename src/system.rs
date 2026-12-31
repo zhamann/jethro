@@ -42,7 +42,7 @@ pub fn install(context: &Context, path: &Path, every_minutes: u32) -> Result<Str
         jobs.on_failure.as_deref(),
         context.now(),
     )?;
-    Scheduler::here(context).turn_on(every_minutes)?;
+    turn_on(context, every_minutes)?;
     let count = match jobs.jobs.len() {
         1 => "1 job".to_string(),
         count => format!("{count} jobs"),
@@ -66,7 +66,7 @@ fn locks(context: &Context) -> Result<Vec<PathBuf>> {
 pub fn uninstall(context: &Context) -> Result<String> {
     let (store, _) = context.installed()?;
     store.turn_off()?;
-    Scheduler::here(context).turn_off()?;
+    turn_off(context)?;
     let locks = locks(context)?;
     for lock in &locks {
         if let Some(pid) = Lock::holder(lock)? {
@@ -75,10 +75,7 @@ pub fn uninstall(context: &Context) -> Result<String> {
         }
     }
     for lock in &locks {
-        if wait_for(|| Lock::take(lock).transpose())
-            .transpose()?
-            .is_none()
-        {
+        if !wait_until(|| Ok(Lock::take(lock)?.is_some()))? {
             return Err(Error::failed(
                 "The schedule is off, but a running job hasn't ended.",
             ));
@@ -89,112 +86,97 @@ pub fn uninstall(context: &Context) -> Result<String> {
     Ok("The schedule is off.".to_string())
 }
 
-fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
+fn wait_until(mut done: impl FnMut() -> Result<bool>) -> Result<bool> {
     let deadline = Instant::now() + PATIENCE;
-    loop {
-        if let Some(value) = ready() {
-            return Some(value);
-        }
+    while !done()? {
         if Instant::now() > deadline {
-            return None;
+            return Ok(false);
         }
         thread::sleep(PAUSE);
     }
+    Ok(true)
 }
 
-enum Scheduler {
-    Launchd(Launchd),
-    Cron(Cron),
+fn turn_on(context: &Context, every_minutes: u32) -> Result<()> {
+    let log = context.logs().join("tick.log");
+    let tick = Tick {
+        exe: &context.exe,
+        data: &context.data,
+        log: &log,
+        every_minutes,
+    };
+    if !cfg!(target_os = "macos") {
+        return write_crontab(Some(tick.crontab_line()));
+    }
+    turn_off(context)?;
+    let plist = plist(context);
+    if let Some(folder) = plist.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(&plist, tick.launchd_agent())?;
+    let plist = plist.display().to_string();
+    checked("launchctl", &["bootstrap", &domain(), &plist], "")
 }
 
-struct Launchd {
-    plist: PathBuf,
-    exe: PathBuf,
-    data: PathBuf,
-    log: PathBuf,
-}
-
-struct Cron {
-    exe: PathBuf,
-    data: PathBuf,
-    log: PathBuf,
-}
-
-impl Scheduler {
-    fn here(context: &Context) -> Self {
-        let exe = context.exe.clone();
-        let data = context.data.clone();
-        let log = context.logs().join("tick.log");
-        if cfg!(target_os = "macos") {
-            let plist = context
-                .home
-                .join("Library/LaunchAgents")
-                .join(format!("{LABEL}.plist"));
-            Self::Launchd(Launchd {
-                plist,
-                exe,
-                data,
-                log,
-            })
-        } else {
-            Self::Cron(Cron { exe, data, log })
+fn turn_off(context: &Context) -> Result<()> {
+    if !cfg!(target_os = "macos") {
+        return write_crontab(None);
+    }
+    let service = format!("{}/{LABEL}", domain());
+    let is_loaded = || output("launchctl", &["print", &service], "").map(|print| print.is_ok());
+    if is_loaded()? {
+        checked("launchctl", &["bootout", &service], "")?;
+        if !wait_until(|| is_loaded().map(|loaded| !loaded))? {
+            return Err(Error::failed("The old schedule hasn't stopped."));
         }
     }
-
-    fn turn_on(&self, every_minutes: u32) -> Result<()> {
-        match self {
-            Self::Launchd(launchd) => launchd.turn_on(every_minutes),
-            Self::Cron(cron) => cron.turn_on(every_minutes),
-        }
-    }
-
-    fn turn_off(&self) -> Result<()> {
-        match self {
-            Self::Launchd(launchd) => launchd.turn_off(),
-            Self::Cron(cron) => cron.turn_off(),
-        }
+    match std::fs::remove_file(plist(context)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
     }
 }
 
-impl Launchd {
-    fn turn_on(&self, every_minutes: u32) -> Result<()> {
-        self.turn_off()?;
-        if let Some(dir) = self.plist.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&self.plist, self.contents(every_minutes))?;
-        let plist = self.plist.display().to_string();
-        checked("launchctl", &["bootstrap", &domain(), &plist], "").map(|_| ())
-    }
+fn plist(context: &Context) -> PathBuf {
+    let folder = context.home.join("Library/LaunchAgents");
+    folder.join(format!("{LABEL}.plist"))
+}
 
-    fn turn_off(&self) -> Result<()> {
-        let service = format!("{}/{LABEL}", domain());
-        let loaded = || Ok(output("launchctl", &["print", &service], "")?.worked);
-        if loaded()? {
-            checked("launchctl", &["bootout", &service], "")?;
-            wait_for(|| match loaded() {
-                Ok(true) => None,
-                Ok(false) => Some(Ok(())),
-                Err(error) => Some(Err(error)),
-            })
-            .unwrap_or_else(|| Err(Error::failed("The old schedule hasn't stopped.")))?;
-        }
-        match std::fs::remove_file(&self.plist) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
-        }
-    }
+fn domain() -> String {
+    // WARNING: getuid is unsafe only because it is FFI; it can't fail.
+    format!("gui/{}", unsafe { libc::getuid() })
+}
 
-    fn contents(&self, every_minutes: u32) -> String {
-        let xml = |path: &Path| {
-            path.display()
-                .to_string()
-                .replace('&', "&amp;")
+fn write_crontab(tick: Option<String>) -> Result<()> {
+    let lines = match output("crontab", &["-l"], "")? {
+        Ok(lines) => lines,
+        Err(complaint) if complaint.contains("no crontab") => String::new(),
+        Err(complaint) => {
+            return Err(Error::failed(format!(
+                "Can't read your crontab: {complaint}"
+            )));
+        }
+    };
+    let others = lines.lines().filter(|line| !line.ends_with(MARK));
+    let lines: Vec<&str> = others.chain(tick.as_deref()).chain([""]).collect();
+    checked("crontab", &["-"], &lines.join("\n"))
+}
+
+struct Tick<'a> {
+    exe: &'a Path,
+    data: &'a Path,
+    log: &'a Path,
+    every_minutes: u32,
+}
+
+impl Tick<'_> {
+    fn launchd_agent(&self) -> String {
+        let [exe, data, log] = [self.exe, self.data, self.log].map(|path| {
+            let text = path.display().to_string();
+            text.replace('&', "&amp;")
                 .replace('<', "&lt;")
                 .replace('>', "&gt;")
-        };
-        let seconds = every_minutes * 60;
-        let (exe, data, log) = (xml(&self.exe), xml(&self.data), xml(&self.log));
+        });
+        let seconds = self.every_minutes * 60;
         format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -222,79 +204,35 @@ impl Launchd {
 "#
         )
     }
-}
-
-fn domain() -> String {
-    // WARNING: getuid is unsafe only because it is FFI; it can't fail.
-    format!("gui/{}", unsafe { libc::getuid() })
-}
-
-impl Cron {
-    fn turn_on(&self, every_minutes: u32) -> Result<()> {
-        let mut lines = others()?;
-        lines.push(self.line(every_minutes));
-        replace(&lines)
-    }
-
-    fn turn_off(&self) -> Result<()> {
-        replace(&others()?)
-    }
-
-    fn line(&self, every_minutes: u32) -> String {
-        let minutes = match every_minutes {
+    fn crontab_line(&self) -> String {
+        let [exe, data, log] = [self.exe, self.data, self.log].map(|path| {
+            let text = path.display().to_string();
+            format!("'{}'", text.replace('\'', r"'\''").replace('%', r"\%"))
+        });
+        let minutes = match self.every_minutes {
             1 => "*".to_string(),
             60 => "0".to_string(),
             minutes => format!("*/{minutes}"),
         };
-        let quoted = |path: &Path| {
-            let text = path.display().to_string();
-            format!("'{}'", text.replace('\'', r"'\''").replace('%', r"\%"))
-        };
-        let (exe, data, log) = (quoted(&self.exe), quoted(&self.data), quoted(&self.log));
         format!("{minutes} * * * * {exe} --data {data} tick >>{log} 2>&1 {MARK}")
     }
 }
 
-fn others() -> Result<Vec<String>> {
-    let listed = output("crontab", &["-l"], "")?;
-    if !listed.worked && !listed.complaint.contains("no crontab") {
-        return Err(Error::failed(format!(
-            "Can't read your crontab: {}",
-            listed.complaint
-        )));
-    }
-    Ok(listed
-        .text
-        .lines()
-        .filter(|line| !line.ends_with(MARK))
-        .map(str::to_string)
-        .collect())
+fn checked(program: &str, args: &[&str], stdin: &str) -> Result<()> {
+    let complaint = output(program, args, stdin)?.err();
+    complaint.map_or(Ok(()), |complaint| {
+        Err(Error::failed(format!(
+            "`{program} {}` failed: {complaint}",
+            args.join(" ")
+        )))
+    })
 }
 
-fn replace(lines: &[String]) -> Result<()> {
-    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    checked("crontab", &["-"], &text).map(|_| ())
-}
-
-struct Output {
-    worked: bool,
-    text: String,
-    complaint: String,
-}
-
-fn checked(program: &str, args: &[&str], stdin: &str) -> Result<Output> {
-    let output = output(program, args, stdin)?;
-    if output.worked {
-        return Ok(output);
-    }
-    Err(Error::failed(format!(
-        "`{program} {}` failed: {}",
-        args.join(" "),
-        output.complaint
-    )))
-}
-
-fn output(program: &str, args: &[&str], stdin: &str) -> Result<Output> {
+fn output(
+    program: &str,
+    args: &[&str],
+    stdin: &str,
+) -> Result<std::result::Result<String, String>> {
     let failed = |error: std::io::Error| Error::failed(format!("Can't run {program}: {error}."));
     let mut child = Command::new(program)
         .args(args)
@@ -307,10 +245,11 @@ fn output(program: &str, args: &[&str], stdin: &str) -> Result<Output> {
         pipe.write_all(stdin.as_bytes()).map_err(failed)?;
     }
     let output = child.wait_with_output().map_err(failed)?;
-    Ok(Output {
-        worked: output.status.success(),
-        text: String::from_utf8_lossy(&output.stdout).into_owned(),
-        complaint: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    Ok(if output.status.success() {
+        Ok(text(&output.stdout))
+    } else {
+        Err(text(&output.stderr).trim().to_string())
     })
 }
 
@@ -320,29 +259,33 @@ mod tests {
 
     #[test]
     fn writes_a_crontab_line_the_shell_reads_back() {
-        let cron = Cron {
-            exe: "/opt/it's here/jethro".into(),
-            data: "/data/100%".into(),
-            log: "/data/tick.log".into(),
+        let line = |every_minutes| {
+            let tick = Tick {
+                exe: Path::new("/opt/it's here/jethro"),
+                data: Path::new("/data/100%"),
+                log: Path::new("/data/tick.log"),
+                every_minutes,
+            };
+            tick.crontab_line()
         };
         assert_eq!(
-            cron.line(5),
+            line(5),
             r"*/5 * * * * '/opt/it'\''s here/jethro' --data '/data/100\%' tick >>'/data/tick.log' 2>&1 # jethro"
         );
-        assert!(cron.line(1).starts_with("* * * * * "));
-        assert!(cron.line(60).starts_with("0 * * * * "));
+        assert!(line(1).starts_with("* * * * * "));
+        assert!(line(60).starts_with("0 * * * * "));
     }
 
     #[test]
     fn writes_a_launchd_agent() {
-        let launchd = Launchd {
-            plist: "/unused".into(),
-            exe: "/bin/jethro".into(),
-            data: "/data/a & b".into(),
-            log: "/data/tick.log".into(),
+        let tick = Tick {
+            exe: Path::new("/bin/jethro"),
+            data: Path::new("/data/a & b"),
+            log: Path::new("/data/tick.log"),
+            every_minutes: 15,
         };
-        let contents = launchd.contents(15);
-        assert!(contents.contains("<string>/data/a &amp; b</string>"));
-        assert!(contents.contains("<integer>900</integer>"));
+        let agent = tick.launchd_agent();
+        assert!(agent.contains("<string>/data/a &amp; b</string>"));
+        assert!(agent.contains("<integer>900</integer>"));
     }
 }

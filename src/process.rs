@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,15 +38,6 @@ pub enum Ended {
     Killed(i32),
     Stopped,
     OutOfTime(Duration),
-}
-
-impl From<ExitStatus> for Ended {
-    fn from(status: ExitStatus) -> Self {
-        match status.code() {
-            Some(code) => Self::Exited(code),
-            None => Self::Killed(status.signal().unwrap_or_default()),
-        }
-    }
 }
 
 extern "C" fn note_stop(_: libc::c_int) {
@@ -94,25 +85,27 @@ pub fn run(spec: &Spec) -> Result<Ended> {
         });
     }
     let began = Instant::now();
-    loop {
+    let ended = loop {
         let status = child.try_wait()?;
         if let Some(file) = &mut shown {
             show(file)?;
         }
         if let Some(status) = status {
-            end_group(&mut child, spec.grace);
-            return Ok(status.into());
+            break match status.code() {
+                Some(code) => Ended::Exited(code),
+                None => Ended::Killed(status.signal().unwrap_or_default()),
+            };
         }
         if is_stopping() {
-            end_group(&mut child, spec.grace);
-            return Ok(Ended::Stopped);
+            break Ended::Stopped;
         }
         if let Some(limit) = spec.limit.filter(|limit| began.elapsed() > *limit) {
-            end_group(&mut child, spec.grace);
-            return Ok(Ended::OutOfTime(limit));
+            break Ended::OutOfTime(limit);
         }
         thread::sleep(POLL);
-    }
+    };
+    end_group(&mut child, spec.grace);
+    Ok(ended)
 }
 
 fn show(file: &mut File) -> Result<()> {
