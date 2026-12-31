@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
@@ -15,14 +15,14 @@ use crate::{agent, report, runner, system};
     about = "Cron for AI agents.",
     disable_help_subcommand = true
 )]
-pub struct Cli {
+struct Cli {
     #[arg(
         long,
         global = true,
         value_name = "DIR",
         help = "Keep runs and logs here instead of the usual data folder"
     )]
-    pub data: Option<PathBuf>,
+    data: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -73,38 +73,28 @@ enum Command {
     Tick,
 }
 
-pub enum Parsed {
-    Command(Cli),
-    Text(String),
-}
-
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed> {
-    match Cli::try_parse_from(args) {
-        Ok(cli) => Ok(Parsed::Command(cli)),
-        Err(error) => match error.kind() {
-            ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
-                Ok(Parsed::Text(error.to_string()))
-            }
-            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                Err(Error::usage("Name a command. `jethro --help` lists them."))
-            }
-            _ => Err(Error::Usage(one_sentence(&error.to_string()))),
-        },
-    }
-}
-
-impl Cli {
-    pub fn run(&self, context: &Context) -> Result<String> {
-        match &self.command {
-            Command::Install { path, every } => system::install(context, path, *every),
-            Command::Uninstall => system::uninstall(context),
-            Command::Run { name } => runner::run(context, name).map(|()| String::new()),
-            Command::Status => report::status(context),
-            Command::History { name } => report::history(context, name),
-            Command::Usage { days } => report::usage(context, *days),
-            Command::Agent(call) => agent::call(context, call),
-            Command::Tick => runner::tick(context).map(|()| String::new()),
+pub fn answer(
+    args: impl IntoIterator<Item = OsString>,
+    context: fn(Option<&Path>) -> Result<Context>,
+) -> Result<String> {
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(help) if !help.use_stderr() => return Ok(help.to_string()),
+        Err(error) if error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            return Err(Error::usage("Name a command. `jethro --help` lists them."));
         }
+        Err(error) => return Err(Error::Usage(one_sentence(&error.to_string()))),
+    };
+    let context = &context(cli.data.as_deref())?;
+    match &cli.command {
+        Command::Install { path, every } => system::install(context, path, *every),
+        Command::Uninstall => system::uninstall(context),
+        Command::Run { name } => runner::run(context, name).map(|()| String::new()),
+        Command::Status => report::status(context),
+        Command::History { name } => report::history(context, name),
+        Command::Usage { days } => report::usage(context, *days),
+        Command::Agent(call) => agent::call(context, call),
+        Command::Tick => runner::tick(context).map(|()| String::new()),
     }
 }
 
@@ -130,7 +120,7 @@ mod tests {
 
     fn complaint(args: &[&str]) -> String {
         let args = ["jethro"].iter().chain(args).map(OsString::from);
-        parse(args).err().unwrap().to_string()
+        answer(args, |_| unreachable!()).unwrap_err().to_string()
     }
 
     #[test]

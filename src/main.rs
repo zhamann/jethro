@@ -24,7 +24,7 @@ mod time;
 
 fn main() {
     process::listen_for_stop();
-    match answer() {
+    match cli::answer(std::env::args_os(), context) {
         Ok(text) => {
             let text = text.trim_end();
             if !text.is_empty() {
@@ -35,13 +35,6 @@ fn main() {
             let _ = writeln!(std::io::stderr(), "{error}");
             std::process::exit(error.exit_code());
         }
-    }
-}
-
-fn answer() -> Result<String> {
-    match cli::parse(std::env::args_os())? {
-        cli::Parsed::Text(text) => Ok(text),
-        cli::Parsed::Command(command) => command.run(&context(command.data.as_deref())?),
     }
 }
 

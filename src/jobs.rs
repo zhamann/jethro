@@ -26,6 +26,7 @@ pub struct Job {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawJob {
     schedule: String,
     run: String,
@@ -104,14 +105,8 @@ fn job(
     if !is_name(name) {
         return Err("must be named in lowercase words joined by hyphens".to_string());
     }
-    let table = value
-        .as_table()
-        .ok_or("must be a table with `schedule` and `run`")?;
-    if let Some(unknown) = table
-        .keys()
-        .find(|key| !["schedule", "run", "limit"].contains(&key.as_str()))
-    {
-        return Err(format!("has an unknown field `{unknown}`"));
+    if !value.is_table() {
+        return Err("must be a table with `schedule` and `run`".to_string());
     }
     let raw: RawJob = value
         .try_into()
