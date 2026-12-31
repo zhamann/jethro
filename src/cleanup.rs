@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,26 +6,21 @@ use jiff::civil::DateTime;
 
 use crate::context::Context;
 use crate::error::Result;
-use crate::store::Started;
 use crate::time;
 
-pub fn delete_older_than(context: &Context, keep: Duration, in_use: &[Started]) {
+pub fn delete_older_than(context: &Context, keep: Duration, folders_in_use: &[PathBuf]) {
     let Ok(oldest) = context.now().checked_sub(keep) else {
         return;
     };
     let oldest = context.zone.to_datetime(oldest);
-    let in_use: HashSet<PathBuf> = in_use
-        .iter()
-        .flat_map(|run| [run.folder.clone(), run.log.with_extension("")])
-        .collect();
     for kind in [context.runs(), context.logs()] {
-        if let Err(error) = delete_in_each_job(&kind, oldest, &in_use) {
+        if let Err(error) = delete_in_each_job(&kind, oldest, folders_in_use) {
             eprintln!("Couldn't clean up {}: {error}", kind.display());
         }
     }
 }
 
-fn delete_in_each_job(kind: &Path, oldest: DateTime, in_use: &HashSet<PathBuf>) -> Result<()> {
+fn delete_in_each_job(kind: &Path, oldest: DateTime, folders_in_use: &[PathBuf]) -> Result<()> {
     if !kind.is_dir() {
         return Ok(());
     }
@@ -41,9 +35,9 @@ fn delete_in_each_job(kind: &Path, oldest: DateTime, in_use: &HashSet<PathBuf>) 
             let Some(name) = name.to_str() else {
                 continue;
             };
-            let run = name.split_once('.').map_or(name, |(run, _)| run);
+            let run = Path::new(&job.file_name()).join(name.split('.').next().unwrap_or(name));
             if time::named_at(name).is_some_and(|made| made < oldest)
-                && !in_use.contains(&job.path().join(run))
+                && !folders_in_use.iter().any(|folder| folder.ends_with(&run))
                 && let Err(error) = delete(&entry)
             {
                 eprintln!("Couldn't delete {}: {error}.", entry.path().display());

@@ -1,6 +1,5 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use context::Context;
 use error::{Error, Result};
@@ -23,7 +22,7 @@ mod store;
 mod system;
 mod time;
 
-fn main() -> ExitCode {
+fn main() {
     process::listen_for_stop();
     match answer() {
         Ok(text) => {
@@ -31,11 +30,10 @@ fn main() -> ExitCode {
             if !text.is_empty() {
                 let _ = writeln!(std::io::stdout(), "{text}");
             }
-            ExitCode::SUCCESS
         }
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "{error}");
-            ExitCode::from(error.exit_code())
+            std::process::exit(error.exit_code());
         }
     }
 }
