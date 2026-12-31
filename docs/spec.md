@@ -73,6 +73,13 @@ Each tick starts the jobs that came due since the last one. They run at the same
 
 A job never overlaps itself: if it's still running when it comes due again, it runs once more when it finishes. Different jobs can overlap, so two that change the same files need a lock between them, or `at_once = 1`. A job that came due while the computer was asleep runs once when it wakes.
 
+If a time in the database is damaged, only its own job is affected. `jethro status` and each check's log name the run and what's wrong, and Jethro leaves the record as it is:
+
+- A waiting run whose time can't be read is skipped, and the job runs at its next scheduled time.
+- An unfinished run that can't be read is never started again or closed.
+- A usage limit reset that can't be read counts as one the app never gave.
+- If the time of the last check itself can't be read, each job carries on from its newest run that can be, or waits for its next scheduled time without one. That check then records its own time over the damaged one.
+
 ## Runs
 
 Every script gets the same small environment, whether the schedule or a person started it, so a job that works when you try it also works at night: `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, a `PATH` of the folder Jethro is in, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the system folders, `JETHRO_JOB` with the job's name, and `JETHRO_RUN` with the path of a new folder for this run's files.

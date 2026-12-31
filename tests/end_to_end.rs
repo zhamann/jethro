@@ -159,11 +159,13 @@ impl Bench {
         String::from_utf8(output.stdout).unwrap()
     }
 
+    fn change(&self, sql: &str) {
+        let database = Connection::open(self.path("data/jethro.db")).unwrap();
+        database.execute_batch(sql).unwrap();
+    }
+
     fn last_checked(&self, at: &str) {
-        Connection::open(self.path("data/jethro.db"))
-            .unwrap()
-            .execute("UPDATE settings SET checked_at = ?1", [at])
-            .unwrap();
+        self.change(&format!("UPDATE settings SET checked_at = '{at}'"));
     }
 
     fn wait_for(&self, name: &str) {
@@ -487,6 +489,76 @@ fn a_mistake_in_the_jobs_stops_all_of_them_and_alerts_once() {
     assert_eq!(alerts.matches("jobs.toml: No jobs will run").count(), 2);
 }
 
+const DAILY: &str = "schedule = \"every 1440m\"\nrun = \"echo ran >> $JETHRO_JOB\"\n";
+
+#[test]
+fn a_time_it_cannot_read_never_holds_up_other_jobs() {
+    const STARTED: &str = "due_at, started_at, folder, log";
+    const ENDED: &str = "started_at, folder, log, result, summary, finished_at";
+    for (problem, columns, values) in [
+        ("a due time that can't be read, `soon`.", "due_at", "'soon'"),
+        ("a due time that can't be read, ``.", "due_at", "''"),
+        (
+            "a start time that can't be read, `soon`.",
+            STARTED,
+            "'2026-01-06T00:00:00Z', 'soon', '/f', '/l'",
+        ),
+        (
+            "an end time that can't be read, `soon`.",
+            ENDED,
+            "'2026-01-06T00:00:00Z', '/f', '/l', 'ok', 'Fine', 'soon'",
+        ),
+    ] {
+        let bench = Bench::installed(&format!("[hurt]\n{DAILY}[well]\n{DAILY}"));
+        bench.change(&format!(
+            "INSERT INTO runs (job, {columns}) VALUES ('hurt', {values});
+             CREATE TABLE before AS SELECT * FROM runs;"
+        ));
+        let problem = format!("hurt: run 1 has {problem}");
+        let check = |runs: &str| {
+            let tick = bench.call(&["tick"]);
+            assert_eq!((tick.code, tick.err.trim_end()), (0, problem.as_str()));
+            assert!(bench.ok(&["status"]).contains(&problem));
+            bench.ok(&["history", "hurt"]);
+            let ran = ["hurt", "well"].map(|job| bench.read(&format!("home/jobs/{job}")));
+            assert_eq!(ran, [runs, runs], "{problem}");
+        };
+        check("");
+        bench.last_checked("2026-01-05T00:00:00Z");
+        check("ran\n");
+        check("ran\n");
+        let unchanged = "SELECT count(*) FROM (SELECT * FROM runs INTERSECT SELECT * FROM before)";
+        let database = Connection::open(bench.path("data/jethro.db")).unwrap();
+        let unchanged: u32 = database.query_row(unchanged, [], |row| row.get(0)).unwrap();
+        assert_eq!(unchanged, 1, "{problem}");
+    }
+}
+
+#[test]
+fn after_a_last_check_it_cannot_read_each_job_carries_on_from_its_last_run() {
+    let bench = Bench::installed(&format!("[ran]\n{DAILY}[missed]\n{DAILY}[new]\n{DAILY}"));
+    bench.last_checked("2026-01-05T00:00:00Z");
+    bench.ok(&["tick"]);
+    bench.change(
+        "DELETE FROM runs WHERE job = 'new';
+         UPDATE runs SET due_at = '2026-01-06T00:00:00Z', started_at = '2026-01-06T00:00:00Z'
+           WHERE job = 'missed';",
+    );
+    bench.last_checked("soon");
+    let problem = "The schedule has a last check that can't be read, `soon`.";
+    assert!(bench.ok(&["status"]).contains(problem));
+    let tick = bench.call(&["tick"]);
+    assert_eq!((tick.code, tick.err.trim_end()), (0, problem));
+    assert_eq!(bench.call(&["tick"]).err, "");
+    for (job, runs) in [("ran", 1), ("missed", 2), ("new", 1)] {
+        assert_eq!(
+            bench.read(&format!("home/jobs/{job}")).lines().count(),
+            runs,
+            "{job}"
+        );
+    }
+}
+
 #[test]
 fn installing_again_replaces_the_schedule() {
     let bench = Bench::new();
@@ -568,13 +640,9 @@ fn a_job_that_hits_a_usage_limit_runs_again_when_it_resets() {
     assert_eq!(bench.read("home/jobs/runs"), "ran\n");
 
     bench.program("home/.local/bin/claude", WRITER);
-    Connection::open(bench.path("data/jethro.db"))
-        .unwrap()
-        .execute(
-            "UPDATE runs SET due_at = '2026-01-06T00:00:00Z' WHERE job = 'brief' AND started_at IS NULL",
-            [],
-        )
-        .unwrap();
+    bench.change(
+        "UPDATE runs SET due_at = '2026-01-06T00:00:00Z' WHERE job = 'brief' AND started_at IS NULL",
+    );
     bench.ok(&["tick"]);
     bench.ok(&["tick"]);
     assert_eq!(bench.read("home/jobs/runs"), "ran\nran\n");
