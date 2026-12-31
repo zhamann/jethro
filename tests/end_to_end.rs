@@ -31,6 +31,22 @@ echo "[Lanternfish 2.0]($link) is out." > brief.md
 echo '{"type":"result","is_error":false,"result":"Wrote it","session_id":"talk-1","usage":{"input_tokens":1000,"cache_read_input_tokens":5000,"output_tokens":20}}'
 "#;
 
+const GH: &str = r#"#!/bin/sh
+echo "$@" > "$HOME/gh-call"
+echo https://example.com/pull/1
+"#;
+const CALCULATOR: &str = r#"
+git config --global user.name Sam
+git config --global user.email sam@example.com
+git init --quiet --initial-branch=main project
+mkdir project/tests
+echo old > project/tests/old
+echo code > project/code.txt
+git -C project add .
+git -C project commit --quiet -m start
+git clone --quiet --bare project jobs/repos/calculator.git
+"#;
+
 struct Ran {
     code: i32,
     out: String,
@@ -130,6 +146,19 @@ impl Bench {
             .unwrap()
     }
 
+    fn shell(&self, script: &str) -> String {
+        let output = Command::new("/bin/sh")
+            .args(["-ec", script])
+            .current_dir(self.path("home"))
+            .env_clear()
+            .env("HOME", self.path("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
     fn last_checked(&self, at: &str) {
         Connection::open(self.path("data/jethro.db"))
             .unwrap()
@@ -206,39 +235,8 @@ fn writes_checks_fixes_and_publishes_a_brief() {
 #[test]
 fn proposes_an_agents_code_only_when_it_stays_in_bounds() {
     let bench = Bench::new();
-    let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(bench.path("home"))
-            .env_clear()
-            .env("HOME", bench.path("home"))
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    bench.write(
-        "home/.gitconfig",
-        "[user]\nname = Sam\nemail = sam@example.com\n",
-    );
-    git(&["init", "--quiet", "--initial-branch=main", "project"]);
-    std::fs::create_dir(bench.path("home/project/tests")).unwrap();
-    bench.write("home/project/tests/old", "old\n");
-    bench.write("home/project/code.txt", "code\n");
-    git(&["-C", "project", "add", "."]);
-    git(&["-C", "project", "commit", "--quiet", "-m", "start"]);
-    git(&[
-        "clone",
-        "--quiet",
-        "--bare",
-        "project",
-        "jobs/repos/calculator.git",
-    ]);
-    bench.program(
-        "home/.local/bin/gh",
-        "#!/bin/sh\necho \"$@\" > \"$HOME/gh-call\"\necho https://example.com/pull/1\n",
-    );
+    bench.program("home/.local/bin/gh", GH);
+    bench.shell(CALCULATOR);
     let writes = |files: &str| {
         let answer = r#"{"type":"result","is_error":false,"result":"Covers it","session_id":"s"}"#;
         bench.program(
@@ -265,16 +263,9 @@ fn proposes_an_agents_code_only_when_it_stays_in_bounds() {
     writes("tests/new");
     let shown = bench.ok(&["run", "missing-tests"]);
     assert!(shown.contains("https://example.com/pull/1"), "{shown}");
-    let branches = git(&["-C", "project", "branch", "--list", "missing-tests-*"]);
-    assert_eq!(branches.lines().count(), 1, "{branches}");
-    let changed = git(&[
-        "-C",
-        "project",
-        "diff",
-        "--name-only",
-        "main",
-        branches.trim(),
-    ]);
+    let changed = bench.shell(
+        "cd project; for branch in $(git branch --list 'missing-tests-*'); do git diff --name-only main $branch; done",
+    );
     assert_eq!(changed, "tests/new\n");
 }
 
