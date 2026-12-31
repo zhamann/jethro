@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::apps::{App, Reply};
 use crate::error::{Error, Result};
-use crate::time;
 
 const OLDEST: i64 = 3;
 const MIGRATIONS: [&str; 2] = [
@@ -24,7 +23,7 @@ pub struct Settings {
     pub jobs_file: PathBuf,
     pub every_minutes: u32,
     pub is_on: bool,
-    pub checked_at: DateTime<Utc>,
+    pub checked_at: Timestamp,
     pub on_failure: Option<String>,
 }
 
@@ -46,19 +45,19 @@ impl Outcome {
 pub struct Run {
     pub id: i64,
     pub job: String,
-    pub due: Option<DateTime<Utc>>,
+    pub due: Option<Timestamp>,
     pub started: Option<Started>,
     pub finished: Option<Finished>,
 }
 
 pub struct Started {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub folder: PathBuf,
     pub log: PathBuf,
 }
 
 pub struct Finished {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub outcome: Outcome,
     pub summary: String,
 }
@@ -123,7 +122,7 @@ impl Store {
                         jobs_file: PathBuf::from(row.get::<_, String>(0)?),
                         every_minutes: row.get(1)?,
                         is_on: row.get(2)?,
-                        checked_at: moment(row, 3)?.unwrap_or_default(),
+                        checked_at: row.get(3)?,
                         on_failure: row.get(4)?,
                     })
                 },
@@ -136,7 +135,7 @@ impl Store {
         jobs_file: &Path,
         every_minutes: u32,
         on_failure: Option<&str>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings (id, jobs_file, every_minutes, is_on, checked_at, on_failure)
@@ -147,7 +146,7 @@ impl Store {
             params![
                 jobs_file.display().to_string(),
                 every_minutes,
-                time::stamp(now),
+                now,
                 on_failure
             ],
         )?;
@@ -174,11 +173,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn record_due(
-        &mut self,
-        due: &[(DateTime<Utc>, String)],
-        now: DateTime<Utc>,
-    ) -> Result<()> {
+    pub fn record_due(&mut self, due: &[(Timestamp, String)], now: Timestamp) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -189,10 +184,10 @@ impl Store {
                    SELECT 1 FROM runs WHERE job = ?1 AND due_at IS NOT NULL AND started_at IS NULL
                  )
                  ON CONFLICT (job, due_at) DO NOTHING",
-                params![job, time::stamp(*at)],
+                params![job, at],
             )?;
         }
-        tx.execute("UPDATE settings SET checked_at = ?1", [time::stamp(now)])?;
+        tx.execute("UPDATE settings SET checked_at = ?1", [now])?;
         tx.commit()?;
         Ok(())
     }
@@ -208,7 +203,7 @@ impl Store {
             "UPDATE runs SET started_at = ?2, folder = ?3, log = ?4 WHERE id = ?1",
             params![
                 run,
-                time::stamp(started.at),
+                started.at,
                 started.folder.display().to_string(),
                 started.log.display().to_string()
             ],
@@ -219,26 +214,20 @@ impl Store {
     pub fn finish(&self, run: i64, finished: &Finished) -> Result<()> {
         self.conn.execute(
             "UPDATE runs SET finished_at = ?2, result = ?3, summary = ?4 WHERE id = ?1",
-            params![
-                run,
-                time::stamp(finished.at),
-                finished.outcome.name(),
-                finished.summary
-            ],
+            params![run, finished.at, finished.outcome.name(), finished.summary],
         )?;
         Ok(())
     }
 
-    pub fn first_limit_reset(&self, run: i64) -> Result<Option<DateTime<Utc>>> {
+    pub fn first_limit_reset(&self, run: i64) -> Result<Option<Timestamp>> {
         Ok(self.conn.query_row(
             "SELECT min(limit_resets_at) FROM agents WHERE run_id = ?1",
             [run],
-            |row| moment(row, 0),
+            |row| row.get(0),
         )?)
     }
 
-    pub fn run_again(&self, job: &str, at: DateTime<Utc>) -> Result<()> {
-        let at = time::stamp(at);
+    pub fn run_again(&self, job: &str, at: Timestamp) -> Result<()> {
         let postponed = self.conn.execute(
             "UPDATE runs SET due_at = ?2
              WHERE job = ?1 AND due_at IS NOT NULL AND started_at IS NULL",
@@ -316,7 +305,7 @@ impl Store {
         agent: i64,
         model: Option<&str>,
         reply: &Reply,
-        limit_resets: Option<DateTime<Utc>>,
+        limit_resets: Option<Timestamp>,
     ) -> Result<()> {
         self.conn.execute(
             "UPDATE agents SET model = ?2, conversation = ?3, input_tokens = ?4, cached_tokens = ?5,
@@ -328,7 +317,7 @@ impl Store {
                 reply.input_tokens,
                 reply.cached_tokens,
                 reply.output_tokens,
-                limit_resets.map(time::stamp)
+                limit_resets
             ],
         )?;
         Ok(())
@@ -362,7 +351,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn usage(&self, since: DateTime<Utc>) -> Result<Vec<Usage>> {
+    pub fn usage(&self, since: Timestamp) -> Result<Vec<Usage>> {
         let mut statement = self.conn.prepare(
             "SELECT job, coalesce(model, app), count(DISTINCT runs.id),
                sum(input_tokens), sum(cached_tokens), sum(output_tokens)
@@ -370,7 +359,7 @@ impl Store {
              WHERE started_at >= ?1
              GROUP BY 1, 2 ORDER BY sum(input_tokens + output_tokens) DESC, 1, 2",
         )?;
-        let rows = statement.query_map([time::stamp(since)], |row| {
+        let rows = statement.query_map([since], |row| {
             Ok(Usage {
                 job: row.get(0)?,
                 model: row.get(1)?,
@@ -390,18 +379,11 @@ fn tokens(row: &Row, first: usize) -> rusqlite::Result<Tokens> {
     })
 }
 
-fn moment(row: &Row, column: usize) -> rusqlite::Result<Option<DateTime<Utc>>> {
-    Ok(row
-        .get::<_, Option<String>>(column)?
-        .as_deref()
-        .and_then(time::parse))
-}
-
 fn read_run(row: &Row) -> rusqlite::Result<Run> {
     let path = |column: usize| -> rusqlite::Result<PathBuf> {
         Ok(PathBuf::from(row.get::<_, String>(column)?))
     };
-    let started = match moment(row, 3)? {
+    let started = match row.get(3)? {
         Some(at) => Some(Started {
             at,
             folder: path(5)?,
@@ -409,7 +391,7 @@ fn read_run(row: &Row) -> rusqlite::Result<Run> {
         }),
         None => None,
     };
-    let finished = match moment(row, 4)? {
+    let finished = match row.get(4)? {
         Some(at) => Some(Finished {
             at,
             outcome: if row.get::<_, String>(7)? == "ok" {
@@ -424,7 +406,7 @@ fn read_run(row: &Row) -> rusqlite::Result<Run> {
     Ok(Run {
         id: row.get(0)?,
         job: row.get(1)?,
-        due: moment(row, 2)?,
+        due: row.get(2)?,
         started,
         finished,
     })

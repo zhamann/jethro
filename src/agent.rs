@@ -119,7 +119,7 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
                 .unwrap_or_else(|| process::tail(&transcript, 2_000));
             Err(call
                 .app
-                .explain(&complaint, reply.limit_resets, context.now(), context.zone))
+                .explain(&complaint, reply.limit_resets, context.now(), &context.zone))
         }
     };
     let resets = match &result {

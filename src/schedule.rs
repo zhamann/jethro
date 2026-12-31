@@ -1,184 +1,157 @@
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
-use chrono_tz::Tz;
+use std::str::FromStr;
 
-use crate::time::wall_clock;
+use jiff::civil::{Date, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 
 const DAYS: [(&str, Weekday); 7] = [
-    ("Mon", Weekday::Mon),
-    ("Tue", Weekday::Tue),
-    ("Wed", Weekday::Wed),
-    ("Thu", Weekday::Thu),
-    ("Fri", Weekday::Fri),
-    ("Sat", Weekday::Sat),
-    ("Sun", Weekday::Sun),
+    ("Mon", Weekday::Monday),
+    ("Tue", Weekday::Tuesday),
+    ("Wed", Weekday::Wednesday),
+    ("Thu", Weekday::Thursday),
+    ("Fri", Weekday::Friday),
+    ("Sat", Weekday::Saturday),
+    ("Sun", Weekday::Sunday),
 ];
-const WEEKS: [&str; 4] = ["first", "second", "third", "fourth"];
-const SEARCH_DAYS: i64 = 62;
-const MAX_INTERVAL: i64 = 60 * 24 * 365;
+const WEEKS: [(&str, i8); 4] = [("first", 1), ("second", 2), ("third", 3), ("fourth", 4)];
+const LONGEST_WAIT_DAYS: i32 = 62;
+const LONGEST_INTERVAL_MINUTES: i64 = 60 * 24 * 365;
+const START_OF_2026: i64 = 1_767_225_600;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Schedule {
-    Every(Duration),
-    Clock {
-        days: Vec<Weekday>,
-        week: Option<u32>,
-        times: Vec<NaiveTime>,
-    },
+    Every { minutes: i64 },
+    Clock { days: Days, times: Vec<Time> },
 }
 
-fn epoch() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
+#[derive(Debug)]
+pub enum Days {
+    Weekly(Vec<Weekday>),
+    Monthly { week: i8, day: Weekday },
 }
 
-impl Schedule {
-    pub fn parse(text: &str) -> Result<Self, String> {
+impl FromStr for Schedule {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
         let wrong = || {
             format!(
                 "schedule `{text}` isn't in the form `Mon, Thu 01:00`, `daily 08:00, 20:00`, `first Sun 01:45` or `every 305m`"
             )
         };
-        if let Some(rest) = text.strip_prefix("every ") {
-            let minutes: i64 = rest
+        if let Some(interval) = text.strip_prefix("every ") {
+            let minutes = interval
                 .strip_suffix('m')
-                .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|digits| digits.parse().ok())
-                .filter(|minutes| (1..=MAX_INTERVAL).contains(minutes))
+                .and_then(number)
+                .filter(|minutes| (1..=LONGEST_INTERVAL_MINUTES).contains(minutes))
                 .ok_or_else(wrong)?;
-            return Ok(Self::Every(Duration::minutes(minutes)));
+            return Ok(Self::Every { minutes });
         }
-        let (days, clock) = days_part(text).ok_or_else(wrong)?;
-        let (days, week) = days.map_err(|_| wrong())?;
-        let mut times = Vec::new();
-        for item in clock.split(", ") {
-            times.push(time(item).ok_or_else(|| {
-                if item.len() == 5 && item.as_bytes()[2] == b':' {
-                    format!("unknown time `{item}` in `{text}`")
-                } else {
-                    wrong()
-                }
-            })?);
-        }
-        times.sort();
-        times.dedup();
-        Ok(Self::Clock { days, week, times })
+        let (days, clock) = days_and_clock(text).ok_or_else(wrong)?;
+        let misread = |item: &str| match item.as_bytes() {
+            [_, _, b':', _, _] => format!("unknown time `{item}` in `{text}`"),
+            _ => wrong(),
+        };
+        let times = clock
+            .split(", ")
+            .map(|item| time(item).ok_or_else(|| misread(item)))
+            .collect::<Result<_, _>>()?;
+        Ok(Self::Clock { days, times })
+    }
+}
+
+impl Schedule {
+    pub fn last_due(&self, now: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
+        let due = self.due_around(now, zone).into_iter();
+        due.filter(|at| *at <= now).max()
     }
 
-    pub fn last_due(&self, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
+    pub fn next_due(&self, now: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
+        let due = self.due_around(now, zone).into_iter();
+        due.filter(|at| *at > now).min()
+    }
+
+    fn due_around(&self, now: Timestamp, zone: &TimeZone) -> Vec<Timestamp> {
         match self {
-            Self::Every(interval) => Some(every_floor(now, *interval)),
-            Self::Clock { .. } => {
-                let today = now.with_timezone(&zone).date_naive();
-                (0..SEARCH_DAYS).find_map(|back| {
-                    self.occasions(today - Duration::days(back), zone)
-                        .into_iter()
-                        .filter(|at| *at <= now)
-                        .max()
-                })
+            Self::Every { minutes } => {
+                let step = minutes * 60;
+                let last = now.as_second() - (now.as_second() - START_OF_2026).rem_euclid(step);
+                [last, last + step]
+                    .into_iter()
+                    .filter_map(|at| Timestamp::from_second(at).ok())
+                    .collect()
+            }
+            Self::Clock { days, times } => {
+                let today = zone.to_datetime(now).date();
+                (-LONGEST_WAIT_DAYS..=LONGEST_WAIT_DAYS)
+                    .filter_map(|away| today.checked_add(away.days()).ok())
+                    .filter(|date| days.include(*date))
+                    .flat_map(|date| times.iter().map(move |time| date.to_datetime(*time)))
+                    .filter_map(|local| zone.to_timestamp(local).ok())
+                    .collect()
             }
         }
     }
+}
 
-    pub fn next_due(&self, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
+impl Days {
+    fn include(&self, date: Date) -> bool {
         match self {
-            Self::Every(interval) => Some(every_floor(now, *interval) + *interval),
-            Self::Clock { .. } => {
-                let today = now.with_timezone(&zone).date_naive();
-                (0..SEARCH_DAYS).find_map(|ahead| {
-                    self.occasions(today + Duration::days(ahead), zone)
-                        .into_iter()
-                        .filter(|at| *at > now)
-                        .min()
-                })
+            Self::Weekly(days) => days.contains(&date.weekday()),
+            Self::Monthly { week, day } => {
+                date.weekday() == *day && (date.day() - 1) / 7 + 1 == *week
             }
         }
     }
-
-    fn occasions(&self, date: NaiveDate, zone: Tz) -> Vec<DateTime<Utc>> {
-        let Self::Clock { days, week, times } = self else {
-            return Vec::new();
-        };
-        let in_week = week.is_none_or(|week| (date.day() - 1) / 7 + 1 == week);
-        if !days.contains(&date.weekday()) || !in_week {
-            return Vec::new();
-        }
-        times
-            .iter()
-            .map(|time| wall_clock(zone, date.and_time(*time)))
-            .collect()
-    }
 }
 
-fn every_floor(now: DateTime<Utc>, interval: Duration) -> DateTime<Utc> {
-    let since = (now - epoch()).num_seconds();
-    let step = interval.num_seconds();
-    epoch() + Duration::seconds(since.div_euclid(step) * step)
+fn days_and_clock(text: &str) -> Option<(Days, &str)> {
+    let (before_colon, _) = text.split_once(':')?;
+    let (days, _) = before_colon.rsplit_once(' ')?;
+    let clock = text.strip_prefix(days)?.strip_prefix(' ')?;
+    if days == "daily" {
+        return Some((Days::Weekly(DAYS.map(|(_, day)| day).to_vec()), clock));
+    }
+    if let Some((week, day)) = days.split_once(' ')
+        && let Some(week) = named(&WEEKS, week)
+    {
+        let day = named(&DAYS, day)?;
+        return Some((Days::Monthly { week, day }, clock));
+    }
+    let days = days.split(", ").map(|day| named(&DAYS, day));
+    Some((Days::Weekly(days.collect::<Option<_>>()?), clock))
 }
 
-type Days = Result<(Vec<Weekday>, Option<u32>), ()>;
-
-fn days_part(text: &str) -> Option<(Days, &str)> {
-    if let Some(rest) = text.strip_prefix("daily ") {
-        return Some((Ok((DAYS.iter().map(|(_, day)| *day).collect(), None)), rest));
-    }
-    let (first, rest) = text.split_once(' ')?;
-    if let Some(index) = WEEKS.iter().position(|week| *week == first) {
-        let (name, rest) = rest.split_once(' ')?;
-        let day = weekday(name).ok_or(());
-        return Some((day.map(|day| (vec![day], Some(index as u32 + 1))), rest));
-    }
-    let mut days = Vec::new();
-    let mut remaining = text;
-    loop {
-        let (name, rest) = (remaining.get(..3)?, remaining.get(3..)?);
-        if !name.chars().next()?.is_ascii_uppercase() || !name.chars().all(char::is_alphabetic) {
-            return None;
-        }
-        let Some(day) = weekday(name) else {
-            return Some((Err(()), rest));
-        };
-        days.push(day);
-        if let Some(rest) = rest.strip_prefix(", ") {
-            remaining = rest;
-        } else {
-            return rest.strip_prefix(' ').map(|rest| (Ok((days, None)), rest));
-        }
-    }
+fn named<T: Copy>(table: &[(&str, T)], name: &str) -> Option<T> {
+    let (_, value) = table.iter().find(|(known, _)| *known == name)?;
+    Some(*value)
 }
 
-fn weekday(name: &str) -> Option<Weekday> {
-    DAYS.iter()
-        .find(|(short, _)| *short == name)
-        .map(|(_, day)| *day)
+fn time(text: &str) -> Option<Time> {
+    let (hour, minute) = text.split_once(':')?;
+    let two_digits = |part: &str| number(part).filter(|_| part.len() == 2);
+    Time::new(two_digits(hour)?, two_digits(minute)?, 0, 0).ok()
 }
 
-fn time(text: &str) -> Option<NaiveTime> {
-    let bytes = text.as_bytes();
-    let shaped = bytes.len() == 5
-        && bytes[2] == b':'
-        && [0, 1, 3, 4].iter().all(|i| bytes[*i].is_ascii_digit());
-    if !shaped {
-        return None;
-    }
-    NaiveTime::from_hms_opt(text[..2].parse().ok()?, text[3..].parse().ok()?, 0)
+fn number<T: FromStr>(digits: &str) -> Option<T> {
+    let only_digits = digits.bytes().all(|byte| byte.is_ascii_digit());
+    digits.parse().ok().filter(|_| only_digits)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono_tz::America::Chicago;
 
-    fn at(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .unwrap()
-            .with_timezone(&Utc)
+    fn at(text: &str) -> Timestamp {
+        text.parse().unwrap()
     }
 
-    fn due(schedule: &str, now: &str) -> (DateTime<Utc>, DateTime<Utc>) {
-        let schedule = Schedule::parse(schedule).unwrap();
-        let now = at(now);
+    fn due(schedule: &str, now: &str) -> (Timestamp, Timestamp) {
+        let schedule: Schedule = schedule.parse().unwrap();
+        let (now, zone) = (at(now), TimeZone::get("America/Chicago").unwrap());
         (
-            schedule.last_due(now, Chicago).unwrap(),
-            schedule.next_due(now, Chicago).unwrap(),
+            schedule.last_due(now, &zone).unwrap(),
+            schedule.next_due(now, &zone).unwrap(),
         )
     }
 
@@ -259,7 +232,9 @@ mod tests {
     fn rejects_schedules_outside_the_form() {
         for text in [
             "every 0m",
+            "every +5m",
             "Mon 9:00",
+            "Mon 1:023",
             "fifth Mon 01:00",
             "daily 25:00",
             "Mon,Thu 01:00",
@@ -269,14 +244,14 @@ mod tests {
             "every m",
             "",
         ] {
-            assert!(Schedule::parse(text).is_err(), "{text}");
+            assert!(text.parse::<Schedule>().is_err(), "{text}");
         }
     }
 
     #[test]
     fn names_what_is_wrong() {
         assert_eq!(
-            Schedule::parse("daily 25:00").unwrap_err(),
+            "daily 25:00".parse::<Schedule>().unwrap_err(),
             "unknown time `25:00` in `daily 25:00`"
         );
     }

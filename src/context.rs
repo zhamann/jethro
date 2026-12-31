@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::error::{Error, Result};
 use crate::store::{Settings, Store};
@@ -22,13 +22,13 @@ pub struct Context {
     pub home: PathBuf,
     pub cwd: PathBuf,
     pub exe: PathBuf,
-    pub zone: Tz,
-    pub clock: fn() -> DateTime<Utc>,
+    pub zone: TimeZone,
+    pub clock: fn() -> Timestamp,
     pub environment: BTreeMap<String, String>,
 }
 
 impl Context {
-    pub fn now(&self) -> DateTime<Utc> {
+    pub fn now(&self) -> Timestamp {
         (self.clock)()
     }
 

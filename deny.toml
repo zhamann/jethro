@@ -8,10 +8,6 @@ targets = [
 
 [advisories]
 yanked = "deny"
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability; remove this once it's replaced" },
-    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained, with no known vulnerability; remove this once it's replaced" },
-]
 
 [licenses]
 allow = ["MIT", "Unicode-3.0", "Zlib"]

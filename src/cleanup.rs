@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use chrono::{Duration, NaiveDateTime};
+use jiff::civil::DateTime;
 
 use crate::context::Context;
 use crate::error::Result;
@@ -10,10 +11,10 @@ use crate::store::Started;
 use crate::time;
 
 pub fn delete_older_than(context: &Context, keep: Duration, in_use: &[Started]) {
-    let Some(oldest) = context.now().checked_sub_signed(keep) else {
+    let Ok(oldest) = context.now().checked_sub(keep) else {
         return;
     };
-    let oldest = oldest.with_timezone(&context.zone).naive_local();
+    let oldest = context.zone.to_datetime(oldest);
     let in_use: HashSet<PathBuf> = in_use
         .iter()
         .flat_map(|run| [run.folder.clone(), run.log.with_extension("")])
@@ -25,7 +26,7 @@ pub fn delete_older_than(context: &Context, keep: Duration, in_use: &[Started]) 
     }
 }
 
-fn delete_in_each_job(kind: &Path, oldest: NaiveDateTime, in_use: &HashSet<PathBuf>) -> Result<()> {
+fn delete_in_each_job(kind: &Path, oldest: DateTime, in_use: &HashSet<PathBuf>) -> Result<()> {
     if !kind.is_dir() {
         return Ok(());
     }

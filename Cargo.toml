@@ -12,12 +12,11 @@ keywords = ["ai-agents", "scheduler", "claude-code", "codex", "cron"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-chrono-tz = "0.10"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 dirs = "7"
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
 libc = "0.2"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "jiff"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
