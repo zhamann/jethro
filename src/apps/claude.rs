@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::DateTime;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::{Reply, Session, Start, shown, words};
@@ -87,7 +87,7 @@ pub fn read(transcript: &str) -> Reply {
                 reply.limit_resets = limit["resetsAt"]
                     .as_i64()
                     .filter(|_| stops_work)
-                    .and_then(|at| DateTime::from_timestamp(at, 0));
+                    .and_then(|at| Timestamp::from_second(at).ok());
             }
             Some("result") => {
                 let usage = |key: &str| event["usage"][key].as_i64().unwrap_or(0);
@@ -205,7 +205,7 @@ mod tests {
                 r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":1798134000,"rateLimitType":"five_hour","isUsingOverage":{overage}}}}}"#
             )
         };
-        let at = DateTime::from_timestamp(1_798_134_000, 0);
+        let at = Timestamp::from_second(1_798_134_000).ok();
         assert_eq!(read(&event("rejected", false)).limit_resets, at);
         assert_eq!(read(&event("rejected", true)).limit_resets, None);
         assert_eq!(read(&event("allowed", false)).limit_resets, None);

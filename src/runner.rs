@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::thread::{self, ScopedJoinHandle};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::cleanup;
 use crate::context::Context;
@@ -16,7 +16,7 @@ use crate::time;
 
 const GRACE: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(100);
-const AFTER_RESET: chrono::Duration = chrono::Duration::minutes(1);
+const AFTER_RESET: SignedDuration = SignedDuration::from_mins(1);
 const ALERT_LIMIT: Duration = Duration::from_secs(10 * 60);
 const SUMMARY: usize = 500;
 const JOBS_FILE: &str = "jobs.toml";
@@ -64,7 +64,7 @@ pub fn tick(context: &Context) -> Result<()> {
     let Some(_lock) = Lock::take(&context.lock())? else {
         return Ok(());
     };
-    let every = chrono::Duration::minutes(settings.every_minutes.into());
+    let every = SignedDuration::from_mins(settings.every_minutes.into());
     let mut checked_at = context.now();
     let mut jobs = check(context, &mut store);
     thread::scope(|scope| {
@@ -85,7 +85,7 @@ pub fn tick(context: &Context) -> Result<()> {
             let before = running.len();
             running.retain(|run| !run.is_finished());
             something_changed = running.len() < before;
-            if context.now() - checked_at >= every {
+            if context.now().duration_since(checked_at) >= every {
                 checked_at = context.now();
                 jobs = check(context, &mut store);
                 something_changed = true;
@@ -124,11 +124,11 @@ fn check(context: &Context, store: &mut Store) -> Result<Option<Arc<Jobs>>> {
         cleanup::delete_older_than(context, keep, &in_use);
     }
     let now = context.now();
-    let mut due: Vec<(DateTime<Utc>, String)> = jobs
+    let mut due: Vec<(Timestamp, String)> = jobs
         .jobs
         .iter()
         .filter_map(|job| {
-            let at = job.schedule.last_due(now, context.zone)?;
+            let at = job.schedule.last_due(now, &context.zone)?;
             (at > settings.checked_at).then(|| (at, job.name.clone()))
         })
         .collect();
@@ -185,7 +185,7 @@ fn carry_out(context: &Context, jobs: &Jobs, ready: Ready) {
                 "{} {} runs again {}.",
                 sentence(&finished.summary),
                 run.job,
-                time::spoken(again, context.zone)
+                time::spoken(again, &context.zone)
             );
         }
         store.finish(run.id, &finished)?;
@@ -264,7 +264,7 @@ fn begin(context: &Context, store: &Store, run: &Run) -> Result<Started> {
     std::fs::create_dir_all(&logs)?;
     let mut at = context.now();
     loop {
-        let name = time::folder_name(at, context.zone);
+        let name = time::folder_name(at, &context.zone);
         let folder = runs.join(&name);
         match std::fs::create_dir(&folder) {
             Ok(()) => {
@@ -275,7 +275,7 @@ fn begin(context: &Context, store: &Store, run: &Run) -> Result<Started> {
                 return Ok(started);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                at += chrono::Duration::seconds(1);
+                at += SignedDuration::from_secs(1);
             }
             Err(error) => return Err(error.into()),
         }
@@ -295,7 +295,7 @@ fn execute(
         job: &job.name,
         run: Some(&started.folder),
         log: &started.log,
-        limit: job.limit.and_then(|limit| limit.to_std().ok()),
+        limit: job.limit,
         stdin: String::new(),
         shown,
     }

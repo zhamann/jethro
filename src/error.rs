@@ -1,6 +1,6 @@
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -8,7 +8,7 @@ pub enum Error {
     Failed(String),
     UsageLimit {
         message: String,
-        resets: Option<DateTime<Utc>>,
+        resets: Option<Timestamp>,
     },
 }
 

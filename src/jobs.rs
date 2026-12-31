@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use chrono::Duration;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
@@ -121,7 +121,7 @@ fn job(
     }
     Ok(Job {
         name: name.to_string(),
-        schedule: Schedule::parse(&raw.schedule)?,
+        schedule: raw.schedule.parse()?,
         run: raw.run,
         limit: length("limit", raw.limit)?.or(usual_limit),
     })
@@ -161,8 +161,14 @@ mod tests {
             "limit = \"3h\"\n[usual]\nschedule = \"Mon 05:00\"\nrun = \"x\"\n[own]\nschedule = \"Mon 05:00\"\nrun = \"x\"\nlimit = \"10m\"\n",
         )
         .unwrap();
-        assert_eq!(jobs.find("usual").unwrap().limit, Some(Duration::hours(3)));
-        assert_eq!(jobs.find("own").unwrap().limit, Some(Duration::minutes(10)));
+        assert_eq!(
+            jobs.find("usual").unwrap().limit,
+            Some(Duration::from_secs(3 * 60 * 60))
+        );
+        assert_eq!(
+            jobs.find("own").unwrap().limit,
+            Some(Duration::from_secs(10 * 60))
+        );
     }
 
     #[test]

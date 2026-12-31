@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 use context::Context;
 use error::{Error, Result};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 mod agent;
 mod apps;
@@ -61,7 +63,7 @@ fn context(data: Option<&Path>) -> Result<Context> {
         cwd,
         exe: std::env::current_exe()?,
         zone: zone(),
-        clock: chrono::Utc::now,
+        clock: || Timestamp::constant(Timestamp::now().as_second(), 0),
         environment: std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .collect(),
@@ -76,15 +78,15 @@ fn data_of_this_run() -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn zone() -> chrono_tz::Tz {
+fn zone() -> TimeZone {
     let named = std::env::var("TZ").ok();
     let linked = || {
         let target = std::fs::read_link("/etc/localtime").ok()?;
         let (_, zone) = target.to_str()?.split_once("zoneinfo/")?;
-        zone.parse().ok()
+        TimeZone::get(zone).ok()
     };
     named
-        .and_then(|zone| zone.parse().ok())
+        .and_then(|zone| TimeZone::get(&zone).ok())
         .or_else(linked)
-        .unwrap_or(chrono_tz::UTC)
+        .unwrap_or_else(TimeZone::system)
 }

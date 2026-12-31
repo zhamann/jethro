@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{Timestamp, ToSpan};
 
 use crate::context::Context;
 use crate::error::Result;
@@ -21,12 +21,12 @@ pub fn status(context: &Context) -> Result<String> {
         format!(
             "The schedule is on. It checks {file} every {}m, and last did at {}.",
             settings.every_minutes,
-            spoken(settings.checked_at, context.zone)
+            spoken(settings.checked_at, &context.zone)
         )
     } else {
         format!("The schedule is off. `jethro install {file}` turns it on.")
     }];
-    let waiting: BTreeMap<String, DateTime<Utc>> = store
+    let waiting: BTreeMap<String, Timestamp> = store
         .unfinished()?
         .into_iter()
         .filter(|run| run.started.is_none())
@@ -39,12 +39,12 @@ pub fn status(context: &Context) -> Result<String> {
         let started = last.as_ref().and_then(|run| run.started.as_ref());
         let next = match waiting.get(&job.name) {
             Some(due) if *due <= now => "waiting".to_string(),
-            Some(due) => spoken(*due, context.zone),
+            Some(due) => spoken(*due, &context.zone),
             None => job
                 .schedule
-                .next_due(now, context.zone)
+                .next_due(now, &context.zone)
                 .filter(|_| settings.is_on)
-                .map_or("-".to_string(), |at| spoken(at, context.zone)),
+                .map_or("-".to_string(), |at| spoken(at, &context.zone)),
         };
         let summary = last
             .as_ref()
@@ -53,7 +53,7 @@ pub fn status(context: &Context) -> Result<String> {
             .unwrap_or_default();
         rows.push([
             job.name.clone(),
-            started.map_or("never".to_string(), |run| spoken(run.at, context.zone)),
+            started.map_or("never".to_string(), |run| spoken(run.at, &context.zone)),
             last.as_ref()
                 .map_or(String::new(), |run| result(run, busy).to_string()),
             next,
@@ -86,7 +86,7 @@ pub fn usage(context: &Context, days: u32) -> Result<String> {
         1 => "day".to_string(),
         days => format!("{days} days"),
     };
-    let used = store.usage(context.now() - Duration::days(i64::from(days)))?;
+    let used = store.usage(context.now() - (i64::from(days) * 24).hours())?;
     if used.is_empty() {
         return Ok(format!("No agents have run in the last {period}."));
     }
@@ -111,7 +111,7 @@ pub fn usage(context: &Context, days: u32) -> Result<String> {
 }
 
 fn entry(context: &Context, run: &Run, agents: &[Agent], busy: bool) -> String {
-    let zone = context.zone;
+    let zone = &context.zone;
     let Some(started) = &run.started else {
         return match run.due.filter(|due| *due > context.now()) {
             Some(due) => format!("Runs again {}", spoken(due, zone)),
@@ -121,8 +121,11 @@ fn entry(context: &Context, run: &Run, agents: &[Agent], busy: bool) -> String {
     let mut heading = format!("{}  {}", spoken(started.at, zone), result(run, busy));
     let mut lines = Vec::new();
     if let Some(finished) = &run.finished {
-        let took: Duration = finished.at - started.at;
-        heading.push_str(&format!(" in {}", length(took)));
+        let took = finished.at.duration_since(started.at);
+        heading.push_str(&format!(
+            " in {}",
+            length(took.try_into().unwrap_or_default())
+        ));
         lines.push(finished.summary.clone());
     }
     for agent in agents {

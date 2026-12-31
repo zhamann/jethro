@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
 use clap::ValueEnum;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::error::Error;
 use crate::time;
@@ -45,7 +45,7 @@ pub struct Reply {
     pub cached_tokens: i64,
     pub output_tokens: i64,
     pub complaint: Option<String>,
-    pub limit_resets: Option<DateTime<Utc>>,
+    pub limit_resets: Option<Timestamp>,
 }
 
 impl App {
@@ -80,9 +80,9 @@ impl App {
     pub fn explain(
         self,
         complaint: &str,
-        resets: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
-        zone: Tz,
+        resets: Option<Timestamp>,
+        now: Timestamp,
+        zone: &TimeZone,
     ) -> Error {
         let title = self.title();
         let lower = complaint.to_lowercase();
@@ -130,7 +130,7 @@ const SIGNED_OUT_SIGNS: [&str; 7] = [
     "401 unauthorized",
 ];
 
-fn said_reset(text: &str, now: DateTime<Utc>, zone: Tz) -> Option<DateTime<Utc>> {
+fn said_reset(text: &str, now: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
     let lower = text.to_ascii_lowercase();
     ["try again at ", "resets at ", "reset at ", "resets "]
         .iter()
@@ -165,12 +165,12 @@ mod tests {
 
     #[test]
     fn explains_limits_and_lost_sign_ins() {
-        let zone = chrono_tz::America::Chicago;
-        let now = time::parse("2026-12-24T14:05:00Z").unwrap();
+        let zone = &TimeZone::get("America/Chicago").unwrap();
+        let now = "2026-12-24T14:05:00Z".parse().unwrap();
         let explain = |app: App, text: &str| app.explain(text, None, now, zone);
         let limit = |message: &str, resets: &str| Error::UsageLimit {
             message: message.to_string(),
-            resets: time::parse(resets),
+            resets: resets.parse().ok(),
         };
         for text in ["limit", "session limit", "weekly limit"] {
             assert_eq!(
@@ -196,7 +196,7 @@ mod tests {
             limit("Codex hit its usage limit.", "")
         );
         assert_eq!(
-            App::Claude.explain("", time::parse("2026-12-28T16:00:00Z"), now, zone),
+            App::Claude.explain("", "2026-12-28T16:00:00Z".parse().ok(), now, zone),
             limit(
                 "Claude Code hit its usage limit, which resets Mon Dec 28, 10:00 AM.",
                 "2026-12-28T16:00:00Z"
