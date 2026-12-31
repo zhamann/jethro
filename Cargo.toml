@@ -23,3 +23,17 @@ toml = "1"
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints.clippy]
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+excessive_nesting = "warn"
+expect_used = "warn"
+fn_params_excessive_bools = "warn"
+map_err_ignore = "warn"
+panic = "warn"
+string_slice = "warn"
+too_many_arguments = "warn"
+too_many_lines = "warn"
+unwrap_used = "warn"
+wildcard_enum_match_arm = "warn"
