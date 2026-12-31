@@ -4,7 +4,7 @@ use crate::context::Context;
 use crate::error::Result;
 use crate::jobs::Jobs;
 use crate::lock::Lock;
-use crate::store::{Run, State, Tokens};
+use crate::store::{Run, State, Time, Tokens};
 use crate::time::{length, spoken};
 
 const RECENT: u32 = 20;
@@ -19,7 +19,7 @@ pub fn status(context: &Context) -> Result<String> {
         format!(
             "The schedule is on. It checks {file} every {}m, and last did at {}.",
             settings.every_minutes,
-            spoken(settings.checked_at, &context.zone)
+            shown(&settings.checked_at, context)
         )
     } else {
         format!("The schedule is off. `jethro install {file}` turns it on.")
@@ -30,12 +30,12 @@ pub fn status(context: &Context) -> Result<String> {
         let (last, result, summary) = match last {
             None | Some(State::Waiting) => ("never".to_string(), "", String::new()),
             Some(State::Started(started)) => (
-                spoken(started.at, &context.zone),
+                shown(&started.at, context),
                 running_or_cut_off(context, &job.name)?,
                 String::new(),
             ),
             Some(State::Finished(started, finished)) => (
-                spoken(started.at, &context.zone),
+                shown(&started.at, context),
                 finished.outcome.name(),
                 shortened(&finished.summary),
             ),
@@ -53,6 +53,11 @@ pub fn status(context: &Context) -> Result<String> {
     }
     lines.push(String::new());
     lines.extend(aligned(&rows));
+    let problems = store.unreadable_times()?;
+    if !problems.is_empty() {
+        lines.push(String::new());
+        lines.extend(problems);
+    }
     Ok(lines.join("\n"))
 }
 
@@ -101,12 +106,14 @@ pub fn usage(context: &Context, days: u32) -> Result<String> {
 }
 
 fn entry(context: &Context, run: &Run, agents: &[(String, Tokens)]) -> Result<String> {
-    let zone = &context.zone;
     let (started, result, summary) = match &run.state {
         State::Waiting => {
-            return Ok(match run.due.filter(|due| *due > context.now()) {
-                Some(due) => format!("Runs again {}", spoken(due, zone)),
-                None => "Waiting to start".to_string(),
+            return Ok(match &run.due {
+                Some(Time::At(due)) if *due > context.now() => {
+                    format!("Runs again {}", spoken(*due, &context.zone))
+                }
+                Some(Time::Unreadable(_)) => "Skipped, due at an unreadable time".to_string(),
+                Some(Time::At(_)) | None => "Waiting to start".to_string(),
             });
         }
         State::Started(started) => {
@@ -114,13 +121,18 @@ fn entry(context: &Context, run: &Run, agents: &[(String, Tokens)]) -> Result<St
             (started, result.to_string(), None)
         }
         State::Finished(started, finished) => {
-            let took = finished.at.duration_since(started.at);
-            let took = length(took.try_into().unwrap_or_default());
-            let result = format!("{} in {took}", finished.outcome.name());
+            let name = finished.outcome.name();
+            let result = match (&started.at, &finished.at) {
+                (Time::At(started), Time::At(finished)) => {
+                    let took = finished.duration_since(*started);
+                    format!("{name} in {}", length(took.try_into().unwrap_or_default()))
+                }
+                (Time::Unreadable(_), _) | (_, Time::Unreadable(_)) => name.to_string(),
+            };
             (started, result, Some(finished.summary.clone()))
         }
     };
-    let heading = format!("{}  {result}", spoken(started.at, zone));
+    let heading = format!("{}  {result}", shown(&started.at, context));
     let agents = agents.iter().map(|(model, tokens)| {
         format!(
             "{model}: {} tokens in, {} cached, {} out",
@@ -138,6 +150,13 @@ fn entry(context: &Context, run: &Run, agents: &[(String, Tokens)]) -> Result<St
     });
     let lines = [heading].into_iter().chain(summary).chain(agents);
     Ok(lines.chain(files).collect::<Vec<_>>().join("\n  "))
+}
+
+fn shown(time: &Time, context: &Context) -> String {
+    match time {
+        Time::At(at) => spoken(*at, &context.zone),
+        Time::Unreadable(_) => "an unreadable time".to_string(),
+    }
 }
 
 fn running_or_cut_off(context: &Context, job: &str) -> Result<&'static str> {

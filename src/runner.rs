@@ -11,7 +11,7 @@ use crate::error::{Error, Result, USAGE_LIMIT_CODE, sentence};
 use crate::jobs::{Job, Jobs};
 use crate::lock::Lock;
 use crate::process::{self, Ended, Shown, Spec};
-use crate::store::{Finished, Outcome, Run, Settings, Started, State, Store};
+use crate::store::{Finished, Outcome, Settings, Started, State, Store, Time, Waiting};
 use crate::time;
 
 const GRACE: Duration = Duration::from_secs(10);
@@ -23,13 +23,13 @@ const JOBS_FILE: &str = "jobs.toml";
 const CUT_OFF: &str = "Cut off before it finished";
 
 pub fn tick(context: &Context) -> Result<()> {
-    let (mut store, settings) = context.installed()?;
+    let (store, settings) = context.installed()?;
     let Some(_lock) = Lock::take(&context.lock())? else {
         return Ok(());
     };
     let every = SignedDuration::from_mins(settings.every_minutes.into());
     let mut checked_at = context.now();
-    let mut jobs = check(context, &mut store);
+    let mut jobs = check(context, &store);
     let check_is_due = |checked_at| context.now().duration_since(checked_at) >= every;
     thread::scope(|scope| {
         let mut running: Vec<ScopedJoinHandle<()>> = Vec::new();
@@ -47,7 +47,7 @@ pub fn tick(context: &Context) -> Result<()> {
             }
             if check_is_due(checked_at) {
                 checked_at = context.now();
-                jobs = check(context, &mut store);
+                jobs = check(context, &store);
             }
         }
         Ok(())
@@ -55,10 +55,13 @@ pub fn tick(context: &Context) -> Result<()> {
     .and(jobs.map(|_| ()))
 }
 
-fn check(context: &Context, store: &mut Store) -> Result<Option<Arc<Jobs>>> {
+fn check(context: &Context, store: &Store) -> Result<Option<Arc<Jobs>>> {
     let Some(settings) = store.settings()?.filter(|settings| settings.is_on) else {
         return Ok(None);
     };
+    for problem in store.unreadable_times()? {
+        eprintln!("{problem}");
+    }
     let jobs = match Jobs::load(&settings.jobs_file) {
         Ok(jobs) => jobs,
         Err(error) => {
@@ -76,17 +79,18 @@ fn check(context: &Context, store: &mut Store) -> Result<Option<Arc<Jobs>>> {
         cleanup::delete_older_than(context, keep, &store.folders_in_use()?);
     }
     let now = context.now();
-    let mut due: Vec<(Timestamp, &str)> = jobs
-        .jobs
-        .iter()
-        .filter_map(|job| {
-            Some((
-                job.schedule.last_due(now, &context.zone)?,
-                job.name.as_str(),
-            ))
-        })
-        .filter(|(at, _)| *at > settings.checked_at)
-        .collect();
+    let mut due: Vec<(Timestamp, &str)> = Vec::new();
+    for job in &jobs.jobs {
+        let since = match settings.checked_at {
+            Time::At(at) => at,
+            Time::Unreadable(_) => store.last_known(&job.name)?.unwrap_or(now),
+        };
+        let at = job.schedule.last_due(now, &context.zone);
+        due.extend(
+            at.filter(|at| *at > since)
+                .map(|at| (at, job.name.as_str())),
+        );
+    }
     due.sort();
     store.record_due(&due, now)?;
     Ok(Some(Arc::new(jobs)))
@@ -99,7 +103,8 @@ fn start_due<'scope>(
     jobs: &Arc<Jobs>,
     running: &mut Vec<ScopedJoinHandle<'scope, ()>>,
 ) -> Result<()> {
-    for run in store.due(context.now())? {
+    let now = context.now();
+    for run in store.waiting()?.into_iter().filter(|run| run.due <= now) {
         if running.len() >= jobs.at_once {
             break;
         }
@@ -120,7 +125,7 @@ fn start_due<'scope>(
     Ok(())
 }
 
-fn carry_out(context: &Context, jobs: &Jobs, run: &Run, started: &Started) {
+fn carry_out(context: &Context, jobs: &Jobs, run: &Waiting, started: &Started) {
     let result = jobs.find(&run.job).and_then(|job| {
         let mut finished = execute(context, jobs, job, started, Shown::InLog);
         let store = context.store()?;
@@ -128,7 +133,7 @@ fn carry_out(context: &Context, jobs: &Jobs, run: &Run, started: &Started) {
             Outcome::Stopped => return Ok(()),
             Outcome::HitLimit => {
                 if let Some(resets) = store.first_limit_reset(run.id)? {
-                    let again = resets.max(finished.at) + AFTER_RESET;
+                    let again = resets.max(context.now()) + AFTER_RESET;
                     store.run_again(&run.job, again)?;
                     finished.summary = format!(
                         "{} {} runs again {}.",
@@ -183,7 +188,7 @@ pub fn close_cut_off(context: &Context, store: &Store) -> Result<Vec<(String, St
         match store.run(run.id)?.map(|run| run.state) {
             Some(State::Started(started)) => {
                 let finished = Finished {
-                    at: context.now(),
+                    at: Time::At(context.now()),
                     outcome: Outcome::Failed,
                     summary: CUT_OFF.to_string(),
                 };
@@ -212,7 +217,11 @@ fn begin(context: &Context, store: &Store, run: i64, job: &str) -> Result<Starte
             Ok(()) => {
                 let log = logs.join(format!("{name}.log"));
                 std::fs::write(&log, "")?;
-                let started = Started { at, folder, log };
+                let started = Started {
+                    at: Time::At(at),
+                    folder,
+                    log,
+                };
                 store.start(run, &started)?;
                 return Ok(started);
             }
@@ -255,7 +264,7 @@ fn execute(context: &Context, jobs: &Jobs, job: &Job, started: &Started, shown: 
         Err(error) => (Outcome::Failed, error.to_string()),
     };
     Finished {
-        at: context.now(),
+        at: Time::At(context.now()),
         outcome,
         summary,
     }

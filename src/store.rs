@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, params};
+use rusqlite::types::{FromSql, FromSqlResult, ValueRef};
+use rusqlite::{
+    Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
+};
 
 use crate::apps::Reply;
 use crate::error::{Error, Result};
@@ -14,6 +17,41 @@ const MIGRATIONS: [&str; 2] = [
 ];
 const RUN: &str =
     "SELECT id, job, due_at, started_at, finished_at, folder, log, result, summary FROM runs";
+const TIMES: &str = "
+    SELECT 'The schedule has a last check', checked_at FROM settings
+    UNION ALL
+    SELECT job || ': run ' || id || ' has a due time', due_at
+      FROM runs WHERE due_at IS NOT NULL
+    UNION ALL
+    SELECT job || ': run ' || id || ' has a start time', started_at
+      FROM runs WHERE started_at IS NOT NULL
+    UNION ALL
+    SELECT job || ': run ' || id || ' has an end time', finished_at
+      FROM runs WHERE finished_at IS NOT NULL
+    UNION ALL
+    SELECT job || ': run ' || run_id || ' has a limit reset time', limit_resets_at
+      FROM agents JOIN runs ON runs.id = run_id WHERE limit_resets_at IS NOT NULL";
+
+pub enum Time {
+    At(Timestamp),
+    Unreadable(String),
+}
+
+impl Time {
+    pub fn known(&self) -> Option<Timestamp> {
+        match self {
+            Self::At(at) => Some(*at),
+            Self::Unreadable(_) => None,
+        }
+    }
+}
+
+impl FromSql for Time {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let text = String::from_utf8_lossy(value.as_bytes()?).into_owned();
+        Ok(text.parse().map_or(Self::Unreadable(text), Self::At))
+    }
+}
 
 pub struct Store {
     conn: Connection,
@@ -23,15 +61,32 @@ pub struct Settings {
     pub jobs_file: PathBuf,
     pub every_minutes: u32,
     pub is_on: bool,
-    pub checked_at: Timestamp,
+    pub checked_at: Time,
     pub on_failure: Option<String>,
+}
+
+pub struct Waiting {
+    pub id: i64,
+    pub job: String,
+    pub due: Timestamp,
 }
 
 pub struct Run {
     pub id: i64,
     pub job: String,
-    pub due: Option<Timestamp>,
+    pub due: Option<Time>,
     pub state: State,
+}
+
+impl Run {
+    fn times(&self) -> impl Iterator<Item = &Time> {
+        let (started, finished) = match &self.state {
+            State::Waiting => (None, None),
+            State::Started(started) => (Some(&started.at), None),
+            State::Finished(started, finished) => (Some(&started.at), Some(&finished.at)),
+        };
+        [started, self.due.as_ref(), finished].into_iter().flatten()
+    }
 }
 
 pub enum State {
@@ -41,13 +96,13 @@ pub enum State {
 }
 
 pub struct Started {
-    pub at: Timestamp,
+    pub at: Time,
     pub folder: PathBuf,
     pub log: PathBuf,
 }
 
 pub struct Finished {
-    pub at: Timestamp,
+    pub at: Time,
     pub outcome: Outcome,
     pub summary: String,
 }
@@ -164,19 +219,16 @@ impl Store {
         self.write("UPDATE settings SET is_on = 0", [])
     }
 
-    pub fn record_due(&mut self, due: &[(Timestamp, &str)], now: Timestamp) -> Result<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    pub fn record_due(&self, due: &[(Timestamp, &str)], now: Timestamp) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         for (at, job) in due {
-            tx.execute(
-                "INSERT INTO runs (job, due_at) SELECT ?1, ?2
-                 WHERE NOT EXISTS (
-                   SELECT 1 FROM runs WHERE job = ?1 AND due_at IS NOT NULL AND started_at IS NULL
-                 )
-                 ON CONFLICT (job, due_at) DO NOTHING",
-                params![job, at],
-            )?;
+            if self.next_due(job)?.is_none() {
+                tx.execute(
+                    "INSERT INTO runs (job, due_at) VALUES (?1, ?2)
+                     ON CONFLICT (job, due_at) DO NOTHING",
+                    params![job, at],
+                )?;
+            }
         }
         tx.execute("UPDATE settings SET checked_at = ?1", [now])?;
         tx.commit()?;
@@ -191,38 +243,47 @@ impl Store {
     pub fn start(&self, run: i64, started: &Started) -> Result<()> {
         self.write(
             "UPDATE runs SET started_at = ?2, folder = ?3, log = ?4 WHERE id = ?1",
-            params![run, started.at, text(&started.folder), text(&started.log)],
+            params![
+                run,
+                started.at.known(),
+                text(&started.folder),
+                text(&started.log)
+            ],
         )
     }
 
     pub fn finish(&self, run: i64, finished: &Finished) -> Result<()> {
         self.write(
             "UPDATE runs SET finished_at = ?2, result = ?3, summary = ?4 WHERE id = ?1",
-            params![run, finished.at, finished.outcome.name(), finished.summary],
+            params![
+                run,
+                finished.at.known(),
+                finished.outcome.name(),
+                finished.summary
+            ],
         )
     }
 
     pub fn first_limit_reset(&self, run: i64) -> Result<Option<Timestamp>> {
-        Ok(self.conn.query_row(
-            "SELECT min(limit_resets_at) FROM agents WHERE run_id = ?1",
+        let resets = self.rows(
+            "SELECT limit_resets_at FROM agents WHERE run_id = ?1 AND limit_resets_at IS NOT NULL",
             [run],
-            |row| row.get(0),
-        )?)
+            |row| row.get::<_, Time>(0),
+        )?;
+        Ok(resets.iter().filter_map(Time::known).min())
     }
 
     pub fn run_again(&self, job: &str, at: Timestamp) -> Result<()> {
-        let postponed = self.conn.execute(
-            "UPDATE runs SET due_at = ?2
-             WHERE job = ?1 AND due_at IS NOT NULL AND started_at IS NULL",
-            params![job, at],
-        )?;
-        if postponed > 0 {
-            return Ok(());
+        match self.waiting()?.iter().find(|run| run.job == job) {
+            Some(run) => self.write(
+                "UPDATE runs SET due_at = ?2 WHERE id = ?1",
+                params![run.id, at],
+            ),
+            None => self.write(
+                "INSERT INTO runs (job, due_at) VALUES (?1, ?2)",
+                params![job, at],
+            ),
         }
-        self.write(
-            "INSERT INTO runs (job, due_at) VALUES (?1, ?2)",
-            params![job, at],
-        )
     }
 
     pub fn forget(&self, run: i64) -> Result<()> {
@@ -252,26 +313,56 @@ impl Store {
     }
 
     pub fn next_due(&self, job: &str) -> Result<Option<Timestamp>> {
-        Ok(self.conn.query_row(
-            "SELECT max(due_at) FROM runs WHERE job = ?1 AND started_at IS NULL",
-            [job],
-            |row| row.get(0),
-        )?)
+        let waiting = self.waiting()?.into_iter();
+        Ok(waiting
+            .filter(|run| run.job == job)
+            .map(|run| run.due)
+            .max())
     }
 
-    pub fn due(&self, now: Timestamp) -> Result<Vec<Run>> {
-        self.runs(
-            "WHERE due_at <= ?1 AND started_at IS NULL ORDER BY due_at, id",
-            [now],
-        )
+    pub fn waiting(&self) -> Result<Vec<Waiting>> {
+        let mut waiting: Vec<Waiting> = self
+            .runs("WHERE due_at IS NOT NULL AND started_at IS NULL", [])?
+            .into_iter()
+            .filter_map(|run| {
+                Some(Waiting {
+                    due: run.due?.known()?,
+                    id: run.id,
+                    job: run.job,
+                })
+            })
+            .collect();
+        waiting.sort_by_key(|run| (run.due, run.id));
+        Ok(waiting)
     }
 
     pub fn unfinished(&self) -> Result<Vec<Run>> {
-        self.runs(
+        let mut runs = self.runs(
             "WHERE finished_at IS NULL AND (started_at IS NOT NULL OR due_at IS NULL)
              ORDER BY due_at, id",
             [],
-        )
+        )?;
+        runs.retain(|run| run.times().all(|time| time.known().is_some()));
+        Ok(runs)
+    }
+
+    pub fn last_known(&self, job: &str) -> Result<Option<Timestamp>> {
+        let runs = self.runs(
+            "WHERE job = ?1 AND started_at IS NOT NULL ORDER BY id DESC",
+            [job],
+        )?;
+        Ok(runs.iter().flat_map(Run::times).find_map(Time::known))
+    }
+
+    pub fn unreadable_times(&self) -> Result<Vec<String>> {
+        let times = self.rows(TIMES, [], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
+        Ok(times
+            .into_iter()
+            .filter_map(|(whose, time)| match time {
+                Time::At(_) => None,
+                Time::Unreadable(text) => Some(format!("{whose} that can't be read, `{text}`.")),
+            })
+            .collect())
     }
 
     pub fn folders_in_use(&self) -> Result<Vec<PathBuf>> {
@@ -452,6 +543,27 @@ mod tests {
                 matches!(run.state, State::Finished(_, finished) if finished.summary == "Fine")
             );
             assert_eq!(store.first_limit_reset(run.id).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn finds_the_first_limit_reset_it_can_read() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let run = store.record_by_hand("brief").unwrap();
+        for (reset, first) in [
+            ("", None),
+            ("2026-01-05T03:00:00Z", Some("2026-01-05T03:00:00Z")),
+            ("2026-01-05T02:00:00Z", Some("2026-01-05T02:00:00Z")),
+            ("soon", Some("2026-01-05T02:00:00Z")),
+        ] {
+            store
+                .write(
+                    "INSERT INTO agents (run_id, app, limit_resets_at) VALUES (?1, 'claude', ?2)",
+                    params![run, reset],
+                )
+                .unwrap();
+            let first = first.map(|at| at.parse().unwrap());
+            assert_eq!(store.first_limit_reset(run).unwrap(), first, "{reset}");
         }
     }
 
