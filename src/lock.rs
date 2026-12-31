@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::{Read, Seek, Write};
-use std::os::fd::AsRawFd;
 use std::path::Path;
 
 use crate::error::Result;
@@ -11,9 +10,10 @@ pub struct Lock {
 
 impl Lock {
     pub fn take(path: &Path) -> Result<Option<Self>> {
-        let Ok(mut lock) = Self::try_on(open(path)?) else {
+        let mut lock = Self::open(path)?;
+        if lock.file.try_lock().is_err() {
             return Ok(None);
-        };
+        }
         lock.file.set_len(0)?;
         lock.file.rewind()?;
         write!(lock.file, "{}", std::process::id())?;
@@ -24,41 +24,36 @@ impl Lock {
         if !path.exists() {
             return Ok(None);
         }
-        let Err(mut file) = Self::try_on(open(path)?) else {
+        let mut lock = Self::open(path)?;
+        if lock.file.try_lock().is_ok() {
             return Ok(None);
-        };
+        }
         let mut pid = String::new();
-        file.read_to_string(&mut pid)?;
+        lock.file.read_to_string(&mut pid)?;
         Ok(pid.trim().parse().ok())
     }
 
-    fn try_on(file: File) -> std::result::Result<Self, File> {
-        // WARNING: flock is unsafe only because it is FFI; the descriptor is open for the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            Ok(Self { file })
-        } else {
-            Err(file)
+    fn open(path: &Path) -> Result<Self> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
         }
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        Ok(Self { file })
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
         // WARNING: closing isn't enough, since a child caught between fork and exec still holds a copy.
-        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        if let Err(error) = self.file.unlock() {
+            eprintln!("Couldn't release a lock: {error}.");
+        }
     }
-}
-
-fn open(path: &Path) -> Result<File> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    Ok(File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?)
 }
 
 #[cfg(test)]
