@@ -5,7 +5,8 @@ use std::time::Duration;
 use crate::apps::{App, Sandbox, Session, Start};
 use crate::context::Context;
 use crate::error::{Error, Result};
-use crate::process::{self, Ended, Spec};
+use crate::process::{self, Ended, Shown, Spec};
+use crate::store::{Started, State};
 
 const GRACE: Duration = Duration::from_secs(3);
 const INSTALLED_TOOLS: [&str; 3] = ["/opt", "/usr/local", "/Library/Developer/CommandLineTools"];
@@ -49,11 +50,10 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
         .map(PathBuf::from)
         .ok_or_else(outside)?;
     let (store, settings) = context.installed()?;
-    let run = store
-        .run_in(&folder)?
-        .filter(|run| run.finished.is_none())
-        .ok_or_else(outside)?;
-    let log = run.started.ok_or_else(outside)?.log;
+    let run = store.running_in(&folder)?.ok_or_else(outside)?;
+    let State::Started(Started { log, .. }) = run.state else {
+        return Err(outside());
+    };
 
     let prompt = instructions(context, &call.prompt)?;
     let program = context
@@ -103,7 +103,7 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
         env,
         stdin: prompt,
         log: transcript.clone(),
-        echo: false,
+        shown: Shown::InLog,
         limit: None,
         grace: GRACE,
     })?;

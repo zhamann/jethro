@@ -12,7 +12,7 @@ pub enum Error {
     },
 }
 
-pub const USAGE_LIMIT_CODE: u8 = 3;
+pub const USAGE_LIMIT_CODE: i32 = 3;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -25,7 +25,7 @@ impl Error {
         Self::Failed(message.into())
     }
 
-    pub fn exit_code(&self) -> u8 {
+    pub fn exit_code(&self) -> i32 {
         match self {
             Self::Usage(_) => 2,
             Self::Failed(_) => 1,

@@ -21,9 +21,15 @@ pub struct Spec {
     pub env: BTreeMap<String, String>,
     pub stdin: String,
     pub log: PathBuf,
-    pub echo: bool,
+    pub shown: Shown,
     pub limit: Option<Duration>,
     pub grace: Duration,
+}
+
+#[derive(Clone, Copy)]
+pub enum Shown {
+    InLog,
+    InTerminal,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,7 +37,7 @@ pub enum Ended {
     Exited(i32),
     Killed(i32),
     Stopped,
-    OutOfTime,
+    OutOfTime(Duration),
 }
 
 impl From<ExitStatus> for Ended {
@@ -61,10 +67,9 @@ pub fn is_stopping() -> bool {
 
 pub fn run(spec: &Spec) -> Result<Ended> {
     let log = File::options().create(true).append(true).open(&spec.log)?;
-    let mut shown = if spec.echo {
-        Some(File::open(&spec.log)?)
-    } else {
-        None
+    let mut shown = match spec.shown {
+        Shown::InTerminal => Some(File::open(&spec.log)?),
+        Shown::InLog => None,
     };
     let mut child = Command::new(&spec.program)
         .args(&spec.args)
@@ -102,9 +107,9 @@ pub fn run(spec: &Spec) -> Result<Ended> {
             end_group(&mut child, spec.grace);
             return Ok(Ended::Stopped);
         }
-        if spec.limit.is_some_and(|limit| began.elapsed() > limit) {
+        if let Some(limit) = spec.limit.filter(|limit| began.elapsed() > *limit) {
             end_group(&mut child, spec.grace);
-            return Ok(Ended::OutOfTime);
+            return Ok(Ended::OutOfTime(limit));
         }
         thread::sleep(POLL);
     }
@@ -159,7 +164,7 @@ mod tests {
             env: BTreeMap::from([("GREETING".to_string(), "hi".to_string())]),
             stdin: "from stdin".to_string(),
             log: dir.join("log"),
-            echo: false,
+            shown: Shown::InLog,
             limit: None,
             grace: Duration::from_secs(5),
         }
@@ -188,12 +193,13 @@ mod tests {
     #[test]
     fn ends_everything_once_the_limit_passes() {
         let dir = tempfile::tempdir().unwrap();
+        let limit = Duration::from_secs(1);
         let spec = Spec {
-            limit: Some(Duration::from_secs(1)),
+            limit: Some(limit),
             ..shell(dir.path(), "(sleep 3; touch late) & sleep 60")
         };
         let began = Instant::now();
-        assert_eq!(run(&spec).unwrap(), Ended::OutOfTime);
+        assert_eq!(run(&spec).unwrap(), Ended::OutOfTime(limit));
         assert!(began.elapsed() < Duration::from_secs(30));
         thread::sleep(Duration::from_secs(3));
         assert!(!dir.path().join("late").exists());

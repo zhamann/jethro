@@ -85,9 +85,7 @@ pub fn uninstall(context: &Context) -> Result<String> {
         }
     }
     runner::close_cut_off(context, &store)?;
-    for run in store.unfinished()? {
-        store.forget(run.id)?;
-    }
+    store.forget_waiting()?;
     Ok("The schedule is off.".to_string())
 }
 

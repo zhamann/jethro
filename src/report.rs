@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
-
-use jiff::{Timestamp, ToSpan};
+use jiff::ToSpan;
 
 use crate::context::Context;
 use crate::error::Result;
 use crate::jobs::Jobs;
 use crate::lock::Lock;
-use crate::store::{Agent, Run, Tokens};
+use crate::store::{Run, State, Tokens};
 use crate::time::{length, spoken};
 
 const RECENT: u32 = 20;
@@ -26,39 +24,32 @@ pub fn status(context: &Context) -> Result<String> {
     } else {
         format!("The schedule is off. `jethro install {file}` turns it on.")
     }];
-    let waiting: BTreeMap<String, Timestamp> = store
-        .unfinished()?
-        .into_iter()
-        .filter(|run| run.started.is_none())
-        .filter_map(|run| Some((run.job, run.due?)))
-        .collect();
     let mut rows = vec![["JOB", "LAST RUN", "RESULT", "NEXT RUN", "SUMMARY"].map(String::from)];
     for job in &jobs.jobs {
-        let last = store.last_started(&job.name)?;
-        let busy = is_busy(context, &job.name)?;
-        let started = last.as_ref().and_then(|run| run.started.as_ref());
-        let next = match waiting.get(&job.name) {
-            Some(due) if *due <= now => "waiting".to_string(),
-            Some(due) => spoken(*due, &context.zone),
+        let last = store.last_started(&job.name)?.map(|run| run.state);
+        let (last, result, summary) = match last {
+            None | Some(State::Waiting) => ("never".to_string(), "", String::new()),
+            Some(State::Started(started)) => (
+                spoken(started.at, &context.zone),
+                running_or_cut_off(context, &job.name)?,
+                String::new(),
+            ),
+            Some(State::Finished(started, finished)) => (
+                spoken(started.at, &context.zone),
+                finished.outcome.name(),
+                shortened(&finished.summary),
+            ),
+        };
+        let next = match store.next_due(&job.name)? {
+            Some(due) if due <= now => "waiting".to_string(),
+            Some(due) => spoken(due, &context.zone),
             None => job
                 .schedule
                 .next_due(now, &context.zone)
                 .filter(|_| settings.is_on)
                 .map_or("-".to_string(), |at| spoken(at, &context.zone)),
         };
-        let summary = last
-            .as_ref()
-            .and_then(|run| run.finished.as_ref())
-            .map(|finished| shortened(&finished.summary))
-            .unwrap_or_default();
-        rows.push([
-            job.name.clone(),
-            started.map_or("never".to_string(), |run| spoken(run.at, &context.zone)),
-            last.as_ref()
-                .map_or(String::new(), |run| result(run, busy).to_string()),
-            next,
-            summary,
-        ]);
+        rows.push([job.name.clone(), last, result.to_string(), next, summary]);
     }
     lines.push(String::new());
     lines.extend(aligned(&rows));
@@ -72,10 +63,9 @@ pub fn history(context: &Context, name: &str) -> Result<String> {
         Jobs::load(&settings.jobs_file)?.find(name)?;
         return Ok(format!("{name} hasn't run yet."));
     }
-    let busy = is_busy(context, name)?;
     let mut entries = Vec::new();
     for run in &runs {
-        entries.push(entry(context, run, &store.agents(run.id)?, busy));
+        entries.push(entry(context, run, &store.tokens_by_model(run.id)?)?);
     }
     Ok(entries.join("\n\n"))
 }
@@ -110,55 +100,49 @@ pub fn usage(context: &Context, days: u32) -> Result<String> {
     Ok([vec![heading], aligned(&rows)].concat().join("\n"))
 }
 
-fn entry(context: &Context, run: &Run, agents: &[Agent], busy: bool) -> String {
+fn entry(context: &Context, run: &Run, agents: &[(String, Tokens)]) -> Result<String> {
     let zone = &context.zone;
-    let Some(started) = &run.started else {
-        return match run.due.filter(|due| *due > context.now()) {
-            Some(due) => format!("Runs again {}", spoken(due, zone)),
-            None => "Waiting to start".to_string(),
-        };
+    let (started, result, summary) = match &run.state {
+        State::Waiting => {
+            return Ok(match run.due.filter(|due| *due > context.now()) {
+                Some(due) => format!("Runs again {}", spoken(due, zone)),
+                None => "Waiting to start".to_string(),
+            });
+        }
+        State::Started(started) => {
+            let result = running_or_cut_off(context, &run.job)?;
+            (started, result.to_string(), None)
+        }
+        State::Finished(started, finished) => {
+            let took = finished.at.duration_since(started.at);
+            let took = length(took.try_into().unwrap_or_default());
+            let result = format!("{} in {took}", finished.outcome.name());
+            (started, result, Some(finished.summary.clone()))
+        }
     };
-    let mut heading = format!("{}  {}", spoken(started.at, zone), result(run, busy));
-    let mut lines = Vec::new();
-    if let Some(finished) = &run.finished {
-        let took = finished.at.duration_since(started.at);
-        heading.push_str(&format!(
-            " in {}",
-            length(took.try_into().unwrap_or_default())
-        ));
-        lines.push(finished.summary.clone());
-    }
-    for agent in agents {
-        lines.push(format!(
-            "{}: {} tokens in, {} cached, {} out",
-            agent.model.as_deref().unwrap_or(&agent.app),
-            grouped(agent.tokens.input),
-            grouped(agent.tokens.cached),
-            grouped(agent.tokens.output)
-        ));
-    }
-    for (label, path) in [("Files", &started.folder), ("Log", &started.log)] {
-        lines.push(if path.exists() {
+    let heading = format!("{}  {result}", spoken(started.at, zone));
+    let agents = agents.iter().map(|(model, tokens)| {
+        format!(
+            "{model}: {} tokens in, {} cached, {} out",
+            grouped(tokens.input),
+            grouped(tokens.cached),
+            grouped(tokens.output)
+        )
+    });
+    let files = [("Files", &started.folder), ("Log", &started.log)].map(|(label, path)| {
+        if path.exists() {
             format!("{label}: {}", path.display())
         } else {
             format!("{label}: deleted")
-        });
-    }
-    lines
-        .into_iter()
-        .fold(heading, |entry, line| format!("{entry}\n  {line}"))
+        }
+    });
+    let lines = [heading].into_iter().chain(summary).chain(agents);
+    Ok(lines.chain(files).collect::<Vec<_>>().join("\n  "))
 }
 
-fn is_busy(context: &Context, job: &str) -> Result<bool> {
-    Ok(Lock::holder(&context.job_lock(job))?.is_some())
-}
-
-fn result(run: &Run, busy: bool) -> &'static str {
-    match &run.finished {
-        Some(finished) => finished.outcome.name(),
-        None if busy => "running",
-        None => "cut off",
-    }
+fn running_or_cut_off(context: &Context, job: &str) -> Result<&'static str> {
+    let holder = Lock::holder(&context.job_lock(job))?;
+    Ok(holder.map_or("cut off", |_| "running"))
 }
 
 fn shortened(text: &str) -> String {
