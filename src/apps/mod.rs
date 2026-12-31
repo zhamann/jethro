@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use clap::ValueEnum;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use serde_json::Value;
 
 use crate::error::Error;
+use crate::store::Tokens;
 use crate::time;
 
 mod claude;
@@ -39,52 +41,39 @@ pub struct Sandbox {
 #[derive(Debug, Default, PartialEq)]
 pub struct Reply {
     pub answer: Option<String>,
+    pub complaint: Option<String>,
     pub conversation: Option<String>,
     pub model: Option<String>,
-    pub input_tokens: i64,
-    pub cached_tokens: i64,
-    pub output_tokens: i64,
-    pub complaint: Option<String>,
+    pub tokens: Tokens,
     pub limit_resets: Option<Timestamp>,
 }
 
+pub struct Facts {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub arguments: fn(&Start) -> Vec<String>,
+    pub read: fn(&str) -> Reply,
+    sign_in: &'static str,
+}
+
 impl App {
-    pub fn name(self) -> &'static str {
+    pub fn facts(self) -> &'static Facts {
         match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
+            Self::Claude => &claude::FACTS,
+            Self::Codex => &codex::FACTS,
         }
     }
+}
 
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
-        }
-    }
-
-    pub fn arguments(self, start: &Start) -> Vec<String> {
-        match self {
-            Self::Claude => claude::arguments(start),
-            Self::Codex => codex::arguments(start),
-        }
-    }
-
-    pub fn read(self, transcript: &str) -> Reply {
-        match self {
-            Self::Claude => claude::read(transcript),
-            Self::Codex => codex::read(transcript),
-        }
-    }
-
+impl Facts {
     pub fn explain(
-        self,
+        &self,
         complaint: &str,
         resets: Option<Timestamp>,
         now: Timestamp,
         zone: &TimeZone,
     ) -> Error {
-        let title = self.title();
+        let title = self.title;
         let lower = complaint.to_lowercase();
         let says = |signs: &[&str]| signs.iter().any(|sign| lower.contains(sign));
         let hit_its_limit = lower
@@ -102,11 +91,7 @@ impl App {
             return Error::UsageLimit { message, resets };
         }
         if says(&SIGNED_OUT_SIGNS) {
-            let sign_in = match self {
-                Self::Claude => claude::SIGN_IN,
-                Self::Codex => codex::SIGN_IN,
-            };
-            return Error::failed(format!("{title} is signed out. Run `{sign_in}`."));
+            return Error::failed(format!("{title} is signed out. Run `{}`.", self.sign_in));
         }
         let words: Vec<&str> = complaint.split_whitespace().collect();
         let short: String = words.join(" ").chars().take(300).collect();
@@ -131,15 +116,24 @@ const SIGNED_OUT_SIGNS: [&str; 7] = [
 ];
 
 fn said_reset(text: &str, now: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
-    let lower = text.to_ascii_lowercase();
+    let lower = text.to_lowercase();
     ["try again at ", "resets at ", "reset at ", "resets "]
         .iter()
-        .find_map(|lead| lower.rfind(lead).map(|at| at + lead.len()))
-        .and_then(|start| time::read_moment(&text[start..], now, zone))
+        .find_map(|lead| lower.rsplit_once(lead))
+        .and_then(|(_, when)| time::read_moment(when, now, zone))
+}
+
+fn events(transcript: &str) -> impl Iterator<Item = Value> {
+    let lines = transcript.lines();
+    lines.filter_map(|line| serde_json::from_str(line).ok())
 }
 
 fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
+}
+
+fn flag(name: &str, value: Option<&str>) -> Vec<String> {
+    value.map_or_else(Vec::new, |value| words(&[name, value]))
 }
 
 fn shown(path: &Path) -> String {
@@ -167,7 +161,7 @@ mod tests {
     fn explains_limits_and_lost_sign_ins() {
         let zone = &TimeZone::get("America/Chicago").unwrap();
         let now = "2026-12-24T14:05:00Z".parse().unwrap();
-        let explain = |app: App, text: &str| app.explain(text, None, now, zone);
+        let explain = |app: App, text: &str| app.facts().explain(text, None, now, zone);
         let limit = |message: &str, resets: &str| Error::UsageLimit {
             message: message.to_string(),
             resets: resets.parse().ok(),
@@ -196,7 +190,9 @@ mod tests {
             limit("Codex hit its usage limit.", "")
         );
         assert_eq!(
-            App::Claude.explain("", "2026-12-28T16:00:00Z".parse().ok(), now, zone),
+            App::Claude
+                .facts()
+                .explain("", "2026-12-28T16:00:00Z".parse().ok(), now, zone),
             limit(
                 "Claude Code hit its usage limit, which resets Mon Dec 28, 10:00 AM.",
                 "2026-12-28T16:00:00Z"

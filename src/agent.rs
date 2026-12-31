@@ -2,8 +2,8 @@ use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::apps::{App, Sandbox, Session, Start};
-use crate::context::Context;
+use crate::apps::{App, Facts, Reply, Sandbox, Session, Start};
+use crate::context::{Context, unique};
 use crate::error::{Error, Result};
 use crate::process::{self, Ended, Shown, Spec};
 use crate::store::{Started, State};
@@ -55,18 +55,9 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
         return Err(outside());
     };
 
+    let app = call.app.facts();
     let prompt = instructions(context, &call.prompt)?;
-    let program = context
-        .callers_path()
-        .iter()
-        .map(|dir| dir.join(call.app.name()))
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            Error::failed(format!(
-                "{} isn't installed, or its folder isn't on the script's PATH.",
-                call.app.title()
-            ))
-        })?;
+    let program = installed(context, app)?;
     let sandbox = sandbox(
         context,
         &folder,
@@ -75,7 +66,7 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
         &call.read,
     )?;
     let conversation = match &call.session {
-        Some(session) => store.conversation(run.id, call.app, session)?,
+        Some(session) => store.conversation(run.id, app.name, session)?,
         None => None,
     };
     let session = match (&call.session, &conversation) {
@@ -83,73 +74,84 @@ pub fn call(context: &Context, call: &Call) -> Result<String> {
         (Some(_), None) => Session::New,
         (None, None) => Session::Single,
     };
-    let args = call.app.arguments(&Start {
+    let args = (app.arguments)(&Start {
         model: call.model.as_deref(),
         effort: call.effort.as_deref(),
         web: call.web,
         session,
         sandbox: &sandbox,
     });
-
-    let agent = store.start_agent(run.id, call.app, call.session.as_deref())?;
-    let mut env = context.agent_environment();
+    let mut env = context.small_environment(&context.callers_path());
     // WARNING: git refuses to run when it can't read ~/.gitconfig, which the sandbox hides.
     env.insert("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string());
-    let transcript = log.with_extension(format!("agent-{agent}.jsonl"));
-    let ended = process::run(&Spec {
-        program,
-        args,
-        cwd: folder,
-        env,
-        stdin: prompt,
-        log: transcript.clone(),
-        shown: Shown::InLog,
-        limit: None,
-        grace: GRACE,
-    })?;
-    let mut reply = call.app.read(&process::tail(&transcript, usize::MAX));
-    let model = reply.model.take().or_else(|| call.model.clone());
-    let result = match (ended, reply.answer.take()) {
+
+    let agent = store.start_agent(run.id, app.name, call.session.as_deref())?;
+    let (mut reply, answer) = ask(
+        context,
+        app,
+        &Spec {
+            program,
+            args,
+            cwd: folder,
+            env,
+            stdin: prompt,
+            log: log.with_extension(format!("agent-{agent}.jsonl")),
+            shown: Shown::InLog,
+            limit: None,
+            grace: GRACE,
+        },
+    )?;
+    reply.model = reply.model.or_else(|| call.model.clone());
+    store.finish_agent(agent, &reply)?;
+    answer
+}
+
+fn installed(context: &Context, app: &Facts) -> Result<PathBuf> {
+    let folders = context.callers_path().into_iter();
+    let mut programs = folders.map(|folder| folder.join(app.name));
+    programs.find(|path| path.is_file()).ok_or_else(|| {
+        Error::failed(format!(
+            "{} isn't installed, or its folder isn't on the script's PATH.",
+            app.title
+        ))
+    })
+}
+
+fn ask(context: &Context, app: &Facts, spec: &Spec) -> Result<(Reply, Result<String>)> {
+    let ended = process::run(spec)?;
+    let mut reply = (app.read)(&process::tail(&spec.log, usize::MAX));
+    let answer = match (ended, reply.answer.take()) {
         (Ended::Exited(0), Some(answer)) => Ok(answer),
-        (Ended::Stopped, _) => Err(Error::failed(format!("{} was stopped.", call.app.title()))),
+        (Ended::Stopped, _) => Err(Error::failed(format!("{} was stopped.", app.title))),
         _ => {
             let complaint = reply
                 .complaint
                 .take()
-                .unwrap_or_else(|| process::tail(&transcript, 2_000));
-            Err(call
-                .app
-                .explain(&complaint, reply.limit_resets, context.now(), &context.zone))
+                .unwrap_or_else(|| process::tail(&spec.log, 2_000));
+            Err(app.explain(&complaint, reply.limit_resets, context.now(), &context.zone))
         }
     };
-    let resets = match &result {
+    reply.limit_resets = match &answer {
         Err(Error::UsageLimit { resets, .. }) => *resets,
         _ => None,
     };
-    store.finish_agent(agent, model.as_deref(), &reply, resets)?;
-    result
+    Ok((reply, answer))
 }
 
 fn instructions(context: &Context, files: &[PathBuf]) -> Result<String> {
-    let mut parts = Vec::new();
-    for file in files {
-        parts.push(
-            std::fs::read_to_string(context.cwd.join(file)).map_err(|error| {
-                Error::usage(format!("Can't read {}: {error}.", file.display()))
-            })?,
-        );
-    }
+    let read = |file: &PathBuf| {
+        std::fs::read_to_string(context.cwd.join(file))
+            .map_err(|error| Error::usage(format!("Can't read {}: {error}.", file.display())))
+    };
+    let mut parts = files.iter().map(read).collect::<Result<Vec<_>>>()?;
     let mut stdin = std::io::stdin();
     if !stdin.is_terminal() {
         let mut given = String::new();
         stdin.read_to_string(&mut given)?;
         parts.push(given);
     }
-    let parts: Vec<&str> = parts
-        .iter()
-        .map(|part| part.trim())
-        .filter(|part| !part.is_empty())
-        .collect();
+    let parts = parts.iter().map(|part| part.trim());
+    let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
         return Err(Error::usage(
             "The agent needs instructions: name a file, or pass them on stdin.",
@@ -187,15 +189,9 @@ fn sandbox(
             .chain(program_folders(program))
             .filter(|dir| dir.is_dir() && context.exposed_by(dir).is_none()),
     );
-    let mut unique: Vec<PathBuf> = Vec::new();
-    for path in readable {
-        if !unique.contains(&path) {
-            unique.push(path);
-        }
-    }
     Ok(Sandbox {
         work: work.to_path_buf(),
-        readable: unique,
+        readable: unique(readable),
         hidden: vec![context.home.clone(), context.data.clone()],
     })
 }

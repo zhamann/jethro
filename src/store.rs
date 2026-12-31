@@ -4,7 +4,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Params, Row, TransactionBehavior, params};
 
-use crate::apps::{App, Reply};
+use crate::apps::Reply;
 use crate::error::{Error, Result};
 
 const OLDEST: i64 = 3;
@@ -76,6 +76,7 @@ pub struct Usage {
     pub tokens: Tokens,
 }
 
+#[derive(Debug, Default, PartialEq)]
 pub struct Tokens {
     pub input: i64,
     pub cached: i64,
@@ -321,43 +322,36 @@ impl Store {
         Ok(())
     }
 
-    pub fn start_agent(&self, run: i64, app: App, session: Option<&str>) -> Result<i64> {
+    pub fn start_agent(&self, run: i64, app: &str, session: Option<&str>) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO agents (run_id, app, session) VALUES (?1, ?2, ?3)",
-            params![run, app.name(), session],
+            params![run, app, session],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn finish_agent(
-        &self,
-        agent: i64,
-        model: Option<&str>,
-        reply: &Reply,
-        limit_resets: Option<Timestamp>,
-    ) -> Result<()> {
-        self.conn.execute(
+    pub fn finish_agent(&self, agent: i64, reply: &Reply) -> Result<()> {
+        self.write(
             "UPDATE agents SET model = ?2, conversation = ?3, input_tokens = ?4, cached_tokens = ?5,
                output_tokens = ?6, limit_resets_at = ?7 WHERE id = ?1",
             params![
                 agent,
-                model,
+                reply.model,
                 reply.conversation,
-                reply.input_tokens,
-                reply.cached_tokens,
-                reply.output_tokens,
-                limit_resets
+                reply.tokens.input,
+                reply.tokens.cached,
+                reply.tokens.output,
+                reply.limit_resets
             ],
-        )?;
-        Ok(())
+        )
     }
 
-    pub fn conversation(&self, run: i64, app: App, session: &str) -> Result<Option<String>> {
+    pub fn conversation(&self, run: i64, app: &str, session: &str) -> Result<Option<String>> {
         self.first(
             "SELECT conversation FROM agents
              WHERE run_id = ?1 AND app = ?2 AND session = ?3 AND conversation IS NOT NULL
              ORDER BY id DESC LIMIT 1",
-            params![run, app.name(), session],
+            params![run, app, session],
             |row| row.get(0),
         )
     }

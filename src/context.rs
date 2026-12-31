@@ -78,7 +78,7 @@ impl Context {
         Ok((store, settings))
     }
 
-    fn usual_path(&self) -> Vec<PathBuf> {
+    pub fn usual_path(&self) -> Vec<PathBuf> {
         self.exe
             .parent()
             .map(Path::to_path_buf)
@@ -97,15 +97,7 @@ impl Context {
         }
     }
 
-    pub fn script_environment(&self) -> BTreeMap<String, String> {
-        self.small_environment(&self.usual_path())
-    }
-
-    pub fn agent_environment(&self) -> BTreeMap<String, String> {
-        self.small_environment(&self.callers_path())
-    }
-
-    fn small_environment(&self, path: &[PathBuf]) -> BTreeMap<String, String> {
+    pub fn small_environment(&self, path: &[PathBuf]) -> BTreeMap<String, String> {
         let mut env: BTreeMap<String, String> = PASSED
             .iter()
             .filter_map(|name| {
@@ -121,14 +113,18 @@ impl Context {
                 env.entry(name.to_string()).or_insert(value);
             }
         }
-        let mut dirs: Vec<String> = Vec::new();
-        for dir in path {
-            let dir = dir.display().to_string();
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
+        let dirs = unique(path.iter().map(|dir| dir.display().to_string()));
         env.insert("PATH".to_string(), dirs.join(":"));
         env
     }
+}
+
+pub fn unique<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut kept = Vec::new();
+    for item in items {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    kept
 }

@@ -1,33 +1,40 @@
-use std::path::Path;
-
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::{Reply, Session, Start, shown, words};
+use super::{Facts, Reply, Session, Start, events, flag, shown, words};
+use crate::store::Tokens;
 
 // WARNING: Glob and Grep search outside the sandbox, so an agent searches with its shell instead.
 const TOOLS: [&str; 4] = ["Bash", "Read", "Edit", "Write"];
 const WEB_TOOLS: [&str; 2] = ["WebSearch", "WebFetch"];
-pub const SIGN_IN: &str = "claude auth login";
 
-pub fn arguments(start: &Start) -> Vec<String> {
-    let sandbox = start.sandbox;
-    let rule = |tool: &str, path: &Path| format!("{tool}(/{}/**)", path.display());
-    let web = if start.web { &WEB_TOOLS[..] } else { &[] };
-    let mut allow = words(&["Bash"]);
-    allow.extend(words(web));
-    for path in sandbox.readable.iter().chain([&sandbox.work]) {
-        allow.push(rule("Read", path));
-    }
-    allow.push(rule("Edit", &sandbox.work));
-    allow.push(rule("Write", &sandbox.work));
-    let readable: Vec<String> = sandbox
+pub const FACTS: Facts = Facts {
+    name: "claude",
+    title: "Claude Code",
+    sign_in: "claude auth login",
+    arguments,
+    read,
+};
+
+fn arguments(start: &Start) -> Vec<String> {
+    let work = shown(&start.sandbox.work);
+    let mut readable: Vec<String> = start
+        .sandbox
         .readable
         .iter()
-        .chain([&sandbox.work])
         .map(|path| shown(path))
         .collect();
-    let hidden: Vec<String> = sandbox.hidden.iter().map(|path| shown(path)).collect();
+    readable.push(work.clone());
+    let hidden: Vec<String> = start
+        .sandbox
+        .hidden
+        .iter()
+        .map(|path| shown(path))
+        .collect();
+    let web = if start.web { &WEB_TOOLS[..] } else { &[] };
+    let mut allow = words(&[&["Bash"], web].concat());
+    allow.extend(readable.iter().map(|path| format!("Read(/{path}/**)")));
+    allow.extend(["Edit", "Write"].map(|tool| format!("{tool}(/{work}/**)")));
     let settings = json!({
         "permissions": { "allow": allow, "deny": [] },
         "sandbox": {
@@ -36,7 +43,7 @@ pub fn arguments(start: &Start) -> Vec<String> {
             "allowUnsandboxedCommands": false,
             "autoAllowBashIfSandboxed": true,
             "filesystem": {
-                "allowWrite": [shown(&sandbox.work)],
+                "allowWrite": [work],
                 "denyRead": hidden,
                 "allowRead": readable,
             },
@@ -58,12 +65,8 @@ pub fn arguments(start: &Start) -> Vec<String> {
     ]);
     args.push([&TOOLS, web].concat().join(","));
     args.extend(["--settings".to_string(), settings.to_string()]);
-    if let Some(model) = start.model {
-        args.extend(words(&["--model", model]));
-    }
-    if let Some(effort) = start.effort {
-        args.extend(words(&["--effort", effort]));
-    }
+    args.extend(flag("--model", start.model));
+    args.extend(flag("--effort", start.effort));
     match start.session {
         Session::Single => args.extend(words(&["--no-session-persistence"])),
         Session::New => {}
@@ -72,12 +75,9 @@ pub fn arguments(start: &Start) -> Vec<String> {
     args
 }
 
-pub fn read(transcript: &str) -> Reply {
+fn read(transcript: &str) -> Reply {
     let mut reply = Reply::default();
-    for event in transcript
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
+    for event in events(transcript) {
         let text = |key: &str| event[key].as_str().map(str::to_string);
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => reply.model = text("model"),
@@ -92,9 +92,11 @@ pub fn read(transcript: &str) -> Reply {
             Some("result") => {
                 let usage = |key: &str| event["usage"][key].as_i64().unwrap_or(0);
                 reply.conversation = text("session_id");
-                reply.input_tokens = usage("input_tokens") + usage("cache_creation_input_tokens");
-                reply.cached_tokens = usage("cache_read_input_tokens");
-                reply.output_tokens = usage("output_tokens");
+                reply.tokens = Tokens {
+                    input: usage("input_tokens") + usage("cache_creation_input_tokens"),
+                    cached: usage("cache_read_input_tokens"),
+                    output: usage("output_tokens"),
+                };
                 if event["is_error"] == false {
                     reply.answer = text("result");
                 } else {
@@ -111,6 +113,7 @@ pub fn read(transcript: &str) -> Reply {
 mod tests {
     use super::super::tests::{after, sandbox};
     use super::*;
+    use serde_json::Value;
 
     fn start(session: Session) -> Vec<String> {
         arguments(&Start {
@@ -186,9 +189,11 @@ mod tests {
                 answer: Some("Done".to_string()),
                 conversation: Some("abc".to_string()),
                 model: Some("claude-opus-5-5".to_string()),
-                input_tokens: 32,
-                cached_tokens: 400,
-                output_tokens: 5,
+                tokens: Tokens {
+                    input: 32,
+                    cached: 400,
+                    output: 5,
+                },
                 complaint: None,
                 limit_resets: None,
             }

@@ -277,7 +277,7 @@ fn script(
     job: &str,
     run: Option<&Started>,
 ) -> Spec {
-    let mut env = context.script_environment();
+    let mut env = context.small_environment(&context.usual_path());
     env.insert("JETHRO_JOB".to_string(), job.to_string());
     if let Some(run) = run {
         let folder = run.folder.display().to_string();
